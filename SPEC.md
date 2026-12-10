@@ -145,3 +145,24 @@ Net = {
 - 受击停顿（hit stop）60–120ms，镜头震动，被击飞、倒地、起身。
 - 模式：单人闯关（波次 AI，越来越强）、自由混战（选地图、AI 数量 1–5、难度）、联机对战（建房/加房间码，2–6 人，主机可加 AI，主机选地图）。
 - 联机同步：每个客户端模拟自己的角色，20Hz 广播状态；攻击方检测命中后发 hit 事件给受害方，受害方结算血量（受害方权威）。AI 由主机模拟。
+
+## 插件（第二轮新增功能都写成插件）
+`js/plugins/<name>.js` 导出 `export default function (api) { ...初始化...; return { 钩子 } }`，在 `js/plugins/index.js` 里登记（已登记好 8 个）。插件**不要改** main.js / fighter.js / 其他插件的文件；需要新的钩子请在报告里说明。
+
+`api` 字段：THREE, G（全局状态：mode 'attract'|'story'|'free'|'online', running, paused, over, fighters, player, ais(Map fighter→AI), world, mapId, wave, score, waveState, countdown, slowT, fps, menuOpen, net, ...）, scene, camera, renderer, rig（镜头：shake(i,d), kick(fov), forward(), right(), yaw, pitch, look(dx,dy)）, fx（见 fx.js）, audio（play(name,{vol,pitch}), context）, input（held(a), consume(a), moveAxis(), locked(), pad, state）, hud（hint(text,sec), center(title,sub,sec,color), moveName(name), show(on)）, settings, canvas, MAPS, WEAPONS, WIDS, MOVES, DIFFICULTY, EXTRA_MOVES（插件追加招式：EXTRA_MOVES[weapon][id] = Move，Move 格式同 moves.js）, getMove(w,id), Fighter, separateFighters, ROBES, show(screenId), hideScreens(), back(), fade(on), wait(ms), hudVisible(), beginMatchCommon(), setWorld(mapId), clearFighters(), addFighter(opts), addBot(opts, diff)→Fighter（opts: id, name, weapon, robe, hair, team），removeFighter(f), makePlayer(), placeAt(f, pos), spawnFar(f), faceCenter(pos), botName(usedSet), startFree(opts), startStory(), endMatch(win, sub), quitToMenu(), applyQuality(), emit(name,...args), navStack, on(hook, fn)。
+
+钩子（返回值 undefined 表示不干预）：
+- `update(dt)` 对局中每帧（AI/角色/拾取之后）
+- `playerIntent(player, dt, canControl)` 键鼠已写入 player.intent.move/block 之后，可追加（触屏摇杆）
+- `playerPress(player, action)` 玩家按下动作前；返回 false 吞掉这次按键
+- `resolveMove(fighter, moveId)` 角色准备出招时（light1/heavy1/dashAtk/airAtk/special/连招下一招）；返回 `{ id, move }` 换成另一招
+- `moveStart(fighter, move, id)`、`hit(attacker, victim, info, result, pos)`（result.type: hit|block|guardBreak|parry, result.dmg, result.killed）、`death(fighter, killer, cause)`
+- `matchStart(mode)`、`matchEnd(win, sub)`、`worldWillChange(mapId)`、`worldChanged(world)`
+- `timeScale(realDt)` 返回数字时乘到本帧 dt 上（慢镜头）
+- `render(realDt)` 返回 true 表示插件自己完成了渲染（后处理）；`afterFrame(realDt)`
+- `menuAct(act)` 主菜单按钮 data-act 被点击时；返回 true 表示处理了
+- `spawnWave(wave, cfg)` 闯关刷怪前；返回 true 表示插件自己刷了怪；`waveIntro(wave, cfg)` 返回 [标题, 副标题] 替换波次开场字
+- `bootQuery(URLSearchParams)` 启动时；返回 true 表示插件接管（例如 ?tutorial=1）
+
+Fighter 常用字段：id, name, pos(Vector3), vel, vy, ry, hp, maxHp, qi, alive, state, move, moveId, t, weapon, weaponInfo, grounded, intent{move:Vector3, block}, combo, kills, deaths, isPlayer, isBot, local, team, root(Object3D), char(createCharacter 返回值), press(action), startMove(id), startMoveObj(id, move), setWeapon(w), receiveHit(info, att), isInvulnerable(), respawn(pos, ry), forward(out)。
+DOM：菜单在 `#ui` 里，`section.screen#scr-xxx`，主菜单按钮在 `#scr-menu nav.menu-list`（插件可以往里插 `<button data-act="...">`）。HUD 根节点 `#hud`。

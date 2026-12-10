@@ -5,11 +5,12 @@ import { WEAPONS, WEAPON_IDS, MOVES } from './moves.js';
 import { createFX } from './fx.js';
 import { createAudio } from './audio.js';
 import { createNet } from './net.js';
-import { Fighter, WeaponPickups, separateFighters, ROBES, weaponName } from './fighter.js';
+import { Fighter, WeaponPickups, separateFighters, ROBES, weaponName, EXTRA_MOVES, getMove } from './fighter.js';
 import { AIController, DIFFICULTY } from './ai.js';
 import { createInput } from './input.js';
 import { createCameraRig } from './camera.js';
 import { createHUD } from './hud.js';
+import { PLUGINS } from './plugins/index.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
@@ -71,6 +72,25 @@ input.sensitivity = settings.sens;
 input.state.invertY = settings.invert;
 const rig = createCameraRig(camera);
 const hud = createHUD($('#hud'));
+
+// ------------------------------------------------------------------ 插件
+// 每个插件是 (api) => ({ ...钩子 })。钩子见 SPEC.md 的「插件」一节。
+const hooks = {};
+function emit(name, ...args) {
+  const list = hooks[name];
+  if (!list) return undefined;
+  let ret;
+  for (const fn of list) { try { const r = fn(...args); if (r !== undefined) ret = r; } catch (e) { console.warn('[plugin ' + name + ']', e); } }
+  return ret;
+}
+// 慢镜头系数：所有插件返回的数字相乘（emit 只保留最后一个返回值，会吃掉别的插件的慢镜）
+function emitScale(name, ...args) {
+  const list = hooks[name];
+  let k = 1;
+  if (list) for (const fn of list) { try { const r = fn(...args); if (typeof r === 'number' && r >= 0 && r < 1e3) k *= r; } catch (e) { console.warn('[plugin ' + name + ']', e); } }
+  return k;
+}
+let pluginApi = null;
 const lockHint = document.createElement('div');
 lockHint.id = 'lockHint'; lockHint.textContent = '点击画面锁定鼠标 · 鼠标转动镜头';
 lockHint.style.display = 'none';
@@ -122,7 +142,9 @@ const ctx = {
   },
   shake(i, d) { if (G.mode !== 'attract') rig.shake(i, d); },
   dealHit, onDeath,
+  resolveMove(f, id) { return emit('resolveMove', f, id) || null; },
   onMoveStart(f, mv, id) {
+    emit('moveStart', f, mv, id);
     if (mv.qiCost) {
       fx.burst(_tmp.set(f.pos.x, f.pos.y + 1, f.pos.z).clone(), 0xffd27a);
       ctx.sfx('special', f.pos, { vol: 1 });
@@ -183,6 +205,7 @@ function applyHitResult(att, vic, info, r) {
   const dv = new THREE.Vector3(dir.x, 0.25, dir.z).normalize();
   const involved = att === G.player || vic === G.player;
   const heavy = info.knock && info.knock !== 'light';
+  emit('hit', att, vic, info, r, pos);
   if (r.type === 'hit') {
     fx.spark(pos, dv, heavy ? 0xffd9a0 : 0xfff2d8);
     fx.blood(pos, dv, heavy ? 1.4 : 0.8);
@@ -214,6 +237,7 @@ function applyHitResult(att, vic, info, r) {
 // 死亡（由所有者调用）
 function onDeath(f, killer, cause) {
   if (G.mode === 'attract') { f.respawnT = 2.5; return; }
+  emit('death', f, killer, cause);
   const wn = killer ? weaponName(killer.weapon) : '';
   if (G.mode === 'online') {
     f.respawnT = 3;
@@ -240,12 +264,14 @@ function handleDeathFeed(f, killer, wn, cause) {
 // ------------------------------------------------------------------ 地图 / 角色管理
 function setWorld(mapId) {
   if (G.world && G.mapId === mapId) return G.world;
+  emit('worldWillChange', mapId);
   if (G.pickups) { G.pickups.dispose(); G.pickups = null; }
   if (G.world) { try { G.world.dispose(); } catch (e) { console.warn(e); } G.world = null; }
   scene.fog = null; scene.background = null;
   G.world = buildWorld(scene, renderer, mapId);
   G.mapId = G.world.id || mapId;
   rig.setWorld(G.world);
+  emit('worldChanged', G.world);
   G.pickups = new WeaponPickups(scene, G.world, (Math.random() * 1e9) | 0);
   G.pickups.autoRespawn = !(G.mode === 'online' && G.net && !G.net.isHost);
   G.pickups.onRespawn = it => { if (G.mode === 'online' && G.net && G.net.isHost) G.net.send({ type: 'wspawn', i: it.i, w: it.weapon }); };
@@ -396,6 +422,7 @@ function beginMatchCommon() {
   if (G.player) rig.snapBehind(G.player.pos, G.player.ry);
   rig.curDist = rig.dist;
   audio.setMusic(settings.music);
+  emit('matchStart', G.mode);
 }
 
 async function startFree(opts = {}) {
@@ -451,7 +478,9 @@ function nextWave() {
   G.wave++;
   G.waveState = 'intro'; G.waveT = 2.6;
   const cfg = waveConfig(G.wave);
-  hud.center('第 ' + G.wave + ' 波', cfg.count + ' 名敌人 · ' + DIFFICULTY[cfg.diff].name, 2.4, 'gold');
+  const intro = emit('waveIntro', G.wave, cfg);
+  if (intro) hud.center(intro[0], intro[1], 2.8, 'gold');
+  else hud.center('第 ' + G.wave + ' 波', cfg.count + ' 名敌人 · ' + DIFFICULTY[cfg.diff].name, 2.4, 'gold');
   audio.play('countdown', { vol: 0.7 });
 }
 async function spawnWave() {
@@ -468,7 +497,7 @@ async function spawnWave() {
     fade(false);
   }
   const used = new Set(G.fighters.map(f => f.name));
-  for (let i = 0; i < cfg.count; i++) {
+  if (!emit('spawnWave', G.wave, cfg)) for (let i = 0; i < cfg.count; i++) {
     const b = addBot({ id: 'w' + G.wave + '-' + i, name: botName(used), team: 'foe' }, cfg.diff);
     b.maxHp = b.hp = Math.round(100 * cfg.hpMul);
     placeAt(b, spawnFar(b));
@@ -858,6 +887,7 @@ function boardRows() {
     .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || b.dmg - a.dmg);
 }
 function endMatch(win, sub, rows, winner) {
+  emit('matchEnd', win, sub);
   if (G.over) return;
   G.over = true; G.endT = 0; G.slowT = 1.2;
   rows = (rows || boardRows()).map(r => Object.assign({}, r, { me: G.player && r.id === G.player.id }));
@@ -900,7 +930,7 @@ $('#btnResMenu').addEventListener('click', () => { audio.play('ui', { vol: 0.5 }
 
 function quitToMenu() {
   if (G.mode === 'online') leaveOnline();
-  G.running = false; G.over = false; G.paused = false;
+  G.running = false; G.over = false; G.paused = false; G.menuOpen = false;
   input.setPointerLockWanted(false);
   startAttract();
   navStack = [];
@@ -1060,18 +1090,23 @@ $('#setVol').addEventListener('input', e => { settings.vol = +e.target.value; $(
 $('#setVol').addEventListener('change', () => audio.play('hit', { vol: 0.6 }));
 $('#setSens').addEventListener('input', e => { settings.sens = +e.target.value; $('#setSensV').textContent = settings.sens.toFixed(2); input.sensitivity = settings.sens; saveSettings(); });
 
-$$('.menu-list button').forEach(b => {
-  b.addEventListener('mouseenter', () => audio.play('ui', { vol: 0.15, pitch: 1.4 }));
-  b.addEventListener('click', () => {
-    audio.play('ui', { vol: 0.6 });
-    const act = b.dataset.act;
-    if (act === 'story') openChar(() => startStory());
-    else if (act === 'free') openChar(() => { $('#mapTitle').textContent = '自由混战 · 择地'; buildMapScreen('free'); show('map'); });
-    else if (act === 'online') openChar(() => { leaveOnline(); netErr(''); show('online'); });
-    else if (act === 'help') show('help');
-    else if (act === 'settings') openSettings();
-  });
-});
+function menuAct(act) {
+  if (act === 'story') openChar(() => startStory());
+  else if (act === 'free') openChar(() => { $('#mapTitle').textContent = '自由混战 · 择地'; buildMapScreen('free'); show('map'); });
+  else if (act === 'online') openChar(() => { leaveOnline(); netErr(''); show('online'); });
+  else if (act === 'help') show('help');
+  else if (emit('menuAct', act)) { /* 插件处理 */ }
+  else if (act === 'settings') openSettings();
+}
+$$('.menu-list button').forEach(b => b.addEventListener('mouseenter', () => audio.play('ui', { vol: 0.15, pitch: 1.4 })));
+// 点击用事件委托：插件在 installPlugins 里插入的 <button data-act> 也能触发 menuAct 钩子。
+// 自己处理点击的插件按钮请 stopPropagation，避免触发两次。
+$$('.menu-list').forEach(nav => nav.addEventListener('click', e => {
+  const b = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
+  if (!b || !nav.contains(b)) return;
+  audio.play('ui', { vol: 0.6 });
+  menuAct(b.dataset.act);
+}));
 $('#btnHost').addEventListener('click', () => { audio.play('ui', { vol: 0.6 }); hostRoom(); });
 $('#btnJoin').addEventListener('click', () => { audio.play('ui', { vol: 0.6 }); joinRoom(); });
 $('#inCode').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
@@ -1106,10 +1141,12 @@ function playerInput(dt) {
   p.intent.move.set(0, 0, 0).addScaledVector(_fw, ax.y).addScaledVector(_rt, ax.x);
   if (p.intent.move.lengthSq() > 1) p.intent.move.normalize();
   p.intent.block = canControl && input.held('block');
+  emit('playerIntent', p, dt, canControl);
   if (!canControl) return;
   for (const a of ['light', 'heavy', 'jump', 'dodge', 'block', 'special', 'pickup']) {
     if (!input.consume(a)) continue;
     if (a === 'special' && p.qi < 100) { hud.hint('气未满（' + Math.floor(p.qi) + ' / 100）', 1.2); continue; }
+    if (emit('playerPress', p, a) === false) continue;
     p.press(a);
   }
 }
@@ -1178,6 +1215,7 @@ function updateMatch(dt) {
     }
   }
   if (G.pickups) G.pickups.update(dt, G.time);
+  emit('update', dt);
   netTick(dt);
 }
 
@@ -1200,6 +1238,7 @@ function frame() {
   let dt = Math.min(0.05, clock.getDelta());
   const realDt = dt;
   if (G.slowT > 0) { G.slowT -= realDt; dt *= 0.35; } // 终结慢动作
+  dt *= emitScale('timeScale', realDt);
   G.time += dt;
   if (G.mode === 'attract') {
     input.update(dt);
@@ -1222,7 +1261,8 @@ function frame() {
     });
     lockHint.style.display = (!input.locked() && !G.menuOpen && !G.over && !input.pad.connected) ? '' : 'none';
   } else lockHint.style.display = 'none';
-  renderer.render(scene, camera);
+  if (!emit('render', realDt)) renderer.render(scene, camera);
+  emit('afterFrame', realDt);
   fpsAcc += realDt; fpsN++;
   if (fpsAcc > 1) { G.fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0; }
 }
@@ -1232,10 +1272,30 @@ window.__game = {
   G, scene, camera, renderer, rig, fx, audio, input, hud,
   get fighters() { return G.fighters; }, get world() { return G.world; }, get player() { return G.player; },
   startFree, startStory, settings,
+  get api() { return pluginApi; },
 };
 
 // ------------------------------------------------------------------ 启动
+function installPlugins() {
+  pluginApi = {
+    THREE, G, scene, camera, renderer, rig, fx, audio, input, hud, settings, canvas,
+    MAPS, WEAPONS, WIDS, MOVES, DIFFICULTY, EXTRA_MOVES, getMove, Fighter, separateFighters, ROBES,
+    show, hideScreens, back, fade, wait, hudVisible, beginMatchCommon,
+    setWorld, clearFighters, addFighter, addBot, removeFighter, makePlayer, placeAt, spawnFar, faceCenter, botName,
+    startFree, startStory, endMatch, quitToMenu, applyQuality, emit, pauseGame, resumeGame,
+    get navStack() { return navStack; }, set navStack(v) { navStack = v; },
+    on(name, fn) { (hooks[name] || (hooks[name] = [])).push(fn); },
+  };
+  for (const mk of PLUGINS) {
+    try {
+      const h = mk(pluginApi) || {};
+      for (const k in h) if (typeof h[k] === 'function') pluginApi.on(k, h[k]);
+    } catch (e) { console.warn('[plugin init]', e); }
+  }
+}
+
 async function boot() {
+  installPlugins();
   const bar = $('#scr-loading .loadbar i'), txt = $('#scr-loading .loadtxt');
   bar.style.width = '30%'; txt.textContent = '铺设山河…';
   await wait(30);
@@ -1257,6 +1317,7 @@ async function boot() {
   startAttract();
   bar.style.width = '100%';
   await wait(250);
+  if (emit('bootQuery', qs)) return;
   show('title');
 }
 boot();

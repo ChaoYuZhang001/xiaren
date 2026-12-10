@@ -44,7 +44,12 @@ function blend(a, b, w) {
   if (w >= 0.999) return b;
   return M.blendPose(a, b, w);
 }
-export function getMove(w, id) { const t = M.MOVES && M.MOVES[w]; return (t && t[id]) || null; }
+// 插件注册的额外招式（指令技等）：EXTRA_MOVES[weapon][id] = Move
+export const EXTRA_MOVES = {};
+export function getMove(w, id) {
+  const t = M.MOVES && M.MOVES[w];
+  return (t && t[id]) || (EXTRA_MOVES[w] && EXTRA_MOVES[w][id]) || null;
+}
 
 // 线段-线段最近距离
 function segSegDist(p1, q1, p2, q2) {
@@ -178,12 +183,30 @@ export class Fighter {
   }
 
   startMove(id) {
+    // 插件可改写招式（例如搓招指令把 light1 换成指令技）
+    if (this.ctx.resolveMove) { const r = this.ctx.resolveMove(this, id); if (r) return this.startMoveObj(r.id, r.move); }
     const mv = getMove(this.weapon, id);
     if (!mv) return false;
     if (mv.qiCost) { if (this.qi < mv.qiCost) return false; this.qi -= mv.qiCost; }
     // 先朝输入方向
     if (this.intent.move.lengthSq() > 0.04) this.ry = Math.atan2(this.intent.move.x, this.intent.move.z);
     this.lockTarget = this.findLockTarget(id === 'special' ? 7 : 4.5);
+    if (this.lockTarget) this.faceToward(this.lockTarget);
+    this.move = mv; this.moveId = id; this.t = 0;
+    this.hitsDone.clear(); this.queued = null; this.sfxDone.clear();
+    this.setState('attack');
+    if (!mv.air && this.grounded) { this.vel.multiplyScalar(0.3); }
+    if (mv.air) this.airAtkUsed = true;
+    this.ctx.onMoveStart && this.ctx.onMoveStart(this, mv, id);
+    return true;
+  }
+
+  // 直接以招式对象出招（指令技等不在 MOVES 表里的招式）
+  startMoveObj(id, mv) {
+    if (!mv) return false;
+    if (mv.qiCost) { if (this.qi < mv.qiCost) return false; this.qi -= mv.qiCost; }
+    if (this.intent.move.lengthSq() > 0.04) this.ry = Math.atan2(this.intent.move.x, this.intent.move.z);
+    this.lockTarget = this.findLockTarget(mv.qiCost ? 7 : 5);
     if (this.lockTarget) this.faceToward(this.lockTarget);
     this.move = mv; this.moveId = id; this.t = 0;
     this.hitsDone.clear(); this.queued = null; this.sfxDone.clear();
