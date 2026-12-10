@@ -5,7 +5,6 @@
 浏览器里的 3D 武侠动作格斗游戏。打开网页即可游玩，无需安装。原创作品，人物、门派、地名均为虚构。
 
 - **在线游玩**：https://chaoyuzhang001.github.io/xiaren/
-- **宣传片**：主菜单点「宣传片」，或直接打开 https://chaoyuzhang001.github.io/xiaren/?trailer=1
 - **项目地址**：https://github.com/ChaoYuZhang001/xiaren
 
 ## 宣传片

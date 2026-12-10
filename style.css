@@ -238,15 +238,13 @@ table.res td:first-child, table.res th:first-child { text-align: left; }
   .hud-board { min-width: 90vw; }
 }
 
-/* ---------- GitHub 链接 ---------- */
-.gh-link { color: #efe6d2; text-decoration: none; letter-spacing: .08em; transition: color .2s, opacity .2s; }
-.gh-link:hover { color: var(--gold2); }
-.title-gh { position: absolute; bottom: 4vh; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; font: 13px/1.2 Georgia, 'Songti SC', serif !important; letter-spacing: .05em; white-space: nowrap; opacity: .75; padding: 6px 14px; border: 1px solid rgba(239,230,210,.25); border-radius: 999px; background: rgba(0,0,0,.35); z-index: 2; }
-.title-gh:hover { opacity: 1; border-color: var(--gold); }
-.title-gh svg { width: 16px; height: 16px; flex: none; }
-.menu-gh { font-family: Georgia, 'Songti SC', serif; word-break: break-all; }
-.menu-gh { margin-top: auto; font-size: 12px; opacity: .7; }
-.menu-gh + .foot { margin-top: 8px; }
+/* ---------- GitHub 图标 ---------- */
+.gh-badge { position: absolute; top: 3vh; right: 3vw; z-index: 5; display: flex; align-items: center; gap: 10px; padding: 9px 16px 9px 12px; border-radius: 999px; background: rgba(16,14,12,.72); border: 1px solid rgba(239,230,210,.35); color: #f4ead2; text-decoration: none; font: 600 15px/1 -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif !important; letter-spacing: .02em; white-space: nowrap; box-shadow: 0 4px 18px rgba(0,0,0,.35); transition: background .2s, border-color .2s, transform .2s; }
+.gh-badge svg { width: 24px; height: 24px; flex: none; }
+.gh-badge:hover { background: rgba(0,0,0,.88); border-color: var(--gold); color: #fff; transform: translateY(-1px); }
+.gh-badge.menu { position: static; align-self: flex-start; margin-top: auto; font-size: 13px !important; padding: 7px 14px 7px 10px; }
+.gh-badge.menu svg { width: 20px; height: 20px; }
+.gh-badge.menu + .foot { margin-top: 10px; }
 
 /* ---------- 宣传片 ---------- */
 #trailer { position: fixed; inset: 0; z-index: 50; pointer-events: none; font-family: var(--brush); color: #f4ead2; }
