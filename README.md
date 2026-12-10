@@ -1,6 +1,24 @@
+> 🙏 **感谢 [CiYuan2API](https://ciyuan2api.com) 赞助的 Kiro 高智 Opus-5-5**
+
 # 侠刃 · Xia Ren
 
 浏览器里的 3D 武侠动作格斗游戏。打开网页即可游玩，无需安装。原创作品，人物、门派、地名均为虚构。
+
+- **在线游玩**：https://chaoyuzhang001.github.io/xiaren/
+- **宣传片**：主菜单点「宣传片」，或直接打开 https://chaoyuzhang001.github.io/xiaren/?trailer=1
+- **项目地址**：https://github.com/ChaoYuZhang001/xiaren
+
+## 宣传片
+
+[![侠刃 宣传片](media/poster.jpg)](https://chaoyuzhang001.github.io/xiaren/?trailer=1)
+
+点击上图在浏览器里播放宣传片（约 58 秒）。宣传片由游戏引擎实时渲染，镜头、字幕、打斗全部是游戏内画面，没有后期合成。
+
+想要视频文件：打开 https://chaoyuzhang001.github.io/xiaren/?trailer=rec ，播完后浏览器会自动下载一个 webm 文件。录制时请保持页面在前台。
+
+| 竹海 | 江南镇 | 绝招 |
+| --- | --- | --- |
+| ![竹海](media/shot-bamboo.jpg) | ![江南镇](media/shot-town.jpg) | ![绝招](media/shot-special.jpg) |
 
 ## 玩法
 

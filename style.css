@@ -237,3 +237,40 @@ table.res td:first-child, table.res th:first-child { text-align: left; }
   .hud-center .ct { font-size: 56px; }
   .hud-board { min-width: 90vw; }
 }
+
+/* ---------- GitHub 链接 ---------- */
+.gh-link { color: #efe6d2; text-decoration: none; letter-spacing: .08em; transition: color .2s, opacity .2s; }
+.gh-link:hover { color: var(--gold2); }
+.title-gh { position: absolute; bottom: 4vh; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; font: 13px/1.2 Georgia, 'Songti SC', serif !important; letter-spacing: .05em; white-space: nowrap; opacity: .75; padding: 6px 14px; border: 1px solid rgba(239,230,210,.25); border-radius: 999px; background: rgba(0,0,0,.35); z-index: 2; }
+.title-gh:hover { opacity: 1; border-color: var(--gold); }
+.title-gh svg { width: 16px; height: 16px; flex: none; }
+.menu-gh { font-family: Georgia, 'Songti SC', serif; word-break: break-all; }
+.menu-gh { margin-top: auto; font-size: 12px; opacity: .7; }
+.menu-gh + .foot { margin-top: 8px; }
+
+/* ---------- 宣传片 ---------- */
+#trailer { position: fixed; inset: 0; z-index: 50; pointer-events: none; font-family: var(--brush); color: #f4ead2; }
+#trailer.out { opacity: 0; transition: opacity .7s; }
+#trailer .tr-bar { position: absolute; left: 0; right: 0; height: 0; background: #000; transition: height .8s ease; }
+#trailer .tr-bar.top { top: 0; } #trailer .tr-bar.bot { bottom: 0; }
+#trailer.bars .tr-bar { height: 11vh; }
+#trailer .tr-cap { position: absolute; left: 0; right: 0; bottom: 17vh; text-align: center; opacity: 0; transform: translateY(12px); transition: opacity .9s, transform 1.2s; text-shadow: 0 2px 18px rgba(0,0,0,.9), 0 0 3px #000; }
+#trailer .tr-cap.on { opacity: 1; transform: none; }
+#trailer .tr-c1 { font-size: 6.5vmin; letter-spacing: .5em; padding-left: .5em; }
+#trailer .tr-c2 { margin-top: 1.4vmin; font-size: 2.6vmin; letter-spacing: .6em; padding-left: .6em; color: var(--gold2); }
+#trailer .tr-flash { position: absolute; inset: 0; background: #000; opacity: 0; }
+#trailer .tr-flash.on { animation: trCut .55s ease-out; }
+@keyframes trCut { 0% { opacity: 1; } 100% { opacity: 0; } }
+#trailer .tr-end { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, rgba(0,0,0,.35), rgba(0,0,0,.85)); opacity: 0; transition: opacity 1.6s 1s; }
+#trailer .tr-end.on { opacity: 1; }
+#trailer .tr-logo { font-size: 20vmin; line-height: 1; color: #f4ead2; text-shadow: 0 6px 30px #000; }
+#trailer .tr-logo span { color: #c8382c; }
+#trailer .tr-tag { margin-top: 1vmin; font-family: serif; font-size: 2vmin; letter-spacing: .5em; opacity: .8; }
+#trailer .tr-feat { margin-top: 4vmin; font-size: 2.8vmin; letter-spacing: .3em; color: var(--gold2); }
+#trailer .tr-play { margin-top: 5vmin; font-size: 3.4vmin; letter-spacing: .5em; }
+#trailer .tr-url { margin-top: 1.6vmin; font-family: Georgia, serif; font-size: 2.8vmin; letter-spacing: .08em; color: #fff; }
+#trailer .tr-gh { margin-top: 1vmin; font-family: Georgia, serif; font-size: 2vmin; opacity: .7; }
+#trailer .tr-ui { position: absolute; top: 2vh; right: 2vw; display: flex; gap: 14px; align-items: center; pointer-events: auto; z-index: 3; }
+#trailer .tr-rec { color: #ff4a3a; font-family: monospace; font-size: 13px; }
+#trailer .tr-skip { background: rgba(0,0,0,.45); color: #efe6d2; border: 1px solid rgba(239,230,210,.35); padding: 6px 14px; font-family: var(--brush); font-size: 14px; letter-spacing: .2em; cursor: pointer; border-radius: 3px; }
+#trailer .tr-skip:hover { border-color: var(--gold); color: var(--gold2); }
