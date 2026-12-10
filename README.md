@@ -7,18 +7,6 @@
 - **在线游玩**：https://chaoyuzhang001.github.io/xiaren/
 - **项目地址**：https://github.com/ChaoYuZhang001/xiaren
 
-## 宣传片
-
-[![侠刃 宣传片](media/poster.jpg)](https://chaoyuzhang001.github.io/xiaren/?trailer=1)
-
-点击上图在浏览器里播放宣传片（约 58 秒）。宣传片由游戏引擎实时渲染，镜头、字幕、打斗全部是游戏内画面，没有后期合成。
-
-想要视频文件：打开 https://chaoyuzhang001.github.io/xiaren/?trailer=rec ，播完后浏览器会自动下载一个 webm 文件。录制时请保持页面在前台。
-
-| 竹海 | 江南镇 | 绝招 |
-| --- | --- | --- |
-| ![竹海](media/shot-bamboo.jpg) | ![江南镇](media/shot-town.jpg) | ![绝招](media/shot-special.jpg) |
-
 ## 玩法
 
 - **六种兵器**：剑、刀、枪、双刺、锤、拳。各有一套招式：轻击四连、重击、两条连招分支、冲刺攻击、空中攻击、绝招。

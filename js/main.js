@@ -10,7 +10,6 @@ import { AIController, DIFFICULTY } from './ai.js';
 import { createInput } from './input.js';
 import { createCameraRig } from './camera.js';
 import { createHUD } from './hud.js';
-import { createTrailer } from './trailer.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
@@ -41,11 +40,10 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 600);
 camera.position.set(0, 6, 14);
 
-let recPR = 0; // 录制宣传片时的像素比
 function applyQuality() {
   const q = settings.quality;
   const dpr = window.devicePixelRatio || 1;
-  renderer.setPixelRatio(recPR ? recPR : q === 0 ? Math.min(dpr, 1) * 0.75 : q === 1 ? Math.min(dpr, 1.5) : Math.min(dpr, 2));
+  renderer.setPixelRatio(q === 0 ? Math.min(dpr, 1) * 0.75 : q === 1 ? Math.min(dpr, 1.5) : Math.min(dpr, 2));
   const sh = q > 0;
   const type = q === 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
   if (renderer.shadowMap.enabled !== sh || renderer.shadowMap.type !== type) {
@@ -113,16 +111,16 @@ const ctx = {
   scene, fx,
   fighters: () => G.fighters,
   sfx(name, pos, opts = {}) {
-    if (G.mode === 'attract' || (!G.running && G.mode !== 'trailer')) return;
+    if (G.mode === 'attract' || !G.running) return;
     let vol = opts.vol == null ? 1 : opts.vol;
     if (pos) {
-      const ref = G.player && G.mode !== 'trailer' ? G.player.pos : camera.position;
+      const ref = G.player ? G.player.pos : camera.position;
       const d = ref.distanceTo(pos);
       vol *= clamp(1.15 - d / 28, 0, 1);
     }
     if (vol > 0.02) audio.play(name, { vol, pitch: opts.pitch || 1 });
   },
-  shake(i, d) { if (G.mode !== 'attract' && G.mode !== 'trailer') rig.shake(i, d); },
+  shake(i, d) { if (G.mode !== 'attract') rig.shake(i, d); },
   dealHit, onDeath,
   onMoveStart(f, mv, id) {
     if (mv.qiCost) {
@@ -216,7 +214,6 @@ function applyHitResult(att, vic, info, r) {
 // 死亡（由所有者调用）
 function onDeath(f, killer, cause) {
   if (G.mode === 'attract') { f.respawnT = 2.5; return; }
-  if (G.mode === 'trailer') return;
   const wn = killer ? weaponName(killer.weapon) : '';
   if (G.mode === 'online') {
     f.respawnT = 3;
@@ -330,28 +327,6 @@ function hudVisible() {
 
 function fade(on) { $('#fade').classList.toggle('on', on); }
 const wait = ms => new Promise(r => setTimeout(r, ms));
-
-// ------------------------------------------------------------------ 宣传片
-let trailer = null;
-function startTrailer(record) {
-  if (trailer) return;
-  hideScreens();
-  G.mode = 'trailer'; G.running = false; G.over = false; G.paused = false;
-  hudVisible();
-  audio.resume(); audio.setMusic(settings.music);
-  trailer = createTrailer({
-    G, scene, camera, renderer, rig, fx, audio, hud, WIDS,
-    setWorld, clearFighters, addBot, separate: separateFighters,
-    onExit() { trailer = null; recPR = 0; applyQuality(); startAttract(); navStack = []; show('title'); },
-  });
-  G._trLast = 0;
-  if (record) {
-    // 录制时用 1280x720 画布，减轻编码压力
-    recPR = 1280 / innerWidth;
-    renderer.setPixelRatio(recPR);
-    trailer.startRecording();
-  }
-}
 
 // ------------------------------------------------------------------ 演示（标题背景）
 function startAttract() {
@@ -1094,7 +1069,6 @@ $$('.menu-list button').forEach(b => {
     else if (act === 'free') openChar(() => { $('#mapTitle').textContent = '自由混战 · 择地'; buildMapScreen('free'); show('map'); });
     else if (act === 'online') openChar(() => { leaveOnline(); netErr(''); show('online'); });
     else if (act === 'help') show('help');
-    else if (act === 'trailer') startTrailer(false);
     else if (act === 'settings') openSettings();
   });
 });
@@ -1227,17 +1201,6 @@ function frame() {
   const realDt = dt;
   if (G.slowT > 0) { G.slowT -= realDt; dt *= 0.35; } // 终结慢动作
   G.time += dt;
-  if (G.mode === 'trailer' && trailer) {
-    input.update(dt);
-    // 宣传片按真实时间推进（录制时帧率可能偏低，不能用截断后的 dt）
-    const now = performance.now();
-    const tdt = Math.min(0.1, (now - (G._trLast || now)) / 1000);
-    G._trLast = now;
-    trailer.update(tdt);
-    renderer.render(scene, camera);
-    if (trailer) trailer.afterRender(renderer.domElement);
-    return;
-  }
   if (G.mode === 'attract') {
     input.update(dt);
     updateAttract(dt);
@@ -1268,8 +1231,7 @@ function frame() {
 window.__game = {
   G, scene, camera, renderer, rig, fx, audio, input, hud,
   get fighters() { return G.fighters; }, get world() { return G.world; }, get player() { return G.player; },
-  startFree, startStory, settings, startTrailer,
-  get trailer() { return trailer; },
+  startFree, startStory, settings,
 };
 
 // ------------------------------------------------------------------ 启动
@@ -1295,7 +1257,6 @@ async function boot() {
   startAttract();
   bar.style.width = '100%';
   await wait(250);
-  if (qs.get('trailer')) { startTrailer(qs.get('trailer') === 'rec'); return; }
   show('title');
 }
 boot();

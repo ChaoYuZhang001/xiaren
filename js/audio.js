@@ -798,13 +798,5 @@ export function createAudio() {
   return {
     resume, play, setMusic, setVolume,
     get context() { return ctx; },
-    // 录制宣传片用：返回一条混音后的音轨
-    captureStream() {
-      ensure();
-      if (!ctx || !comp || !ctx.createMediaStreamDestination) return null;
-      const dest = ctx.createMediaStreamDestination();
-      comp.connect(dest);
-      return dest.stream;
-    },
   };
 }
