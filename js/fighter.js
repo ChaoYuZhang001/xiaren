@@ -1,0 +1,960 @@
+// 战斗角色：状态机、连招、受击、气、物理、动画混合；外加地上的武器拾取点。
+import * as THREE from 'three';
+import * as CH from './character.js';
+import * as M from './moves.js';
+
+export const GRAVITY = 22, JUMP_V = 8.5, WALK = 4.2, RUN = 6.5, BLOCK_WALK = 1.8;
+const BODY_R = 0.4, PUSH_R = 0.45, HIT_R = 0.45;
+const DODGE_DUR = 0.5, DODGE_SPEED = 9.5, IFRAME0 = 0.05, IFRAME1 = 0.35;
+const PARRY_WIN = 0.15;
+const BUF_T = 0.22;
+
+export const ROBES = [
+  { name: '青衫', primary: 0x2f5d62, secondary: 0xd9cfb4 },
+  { name: '玄墨', primary: 0x1d1f24, secondary: 0xb08d57 },
+  { name: '朱砂', primary: 0x9b2226, secondary: 0x2b2b2b },
+  { name: '月白', primary: 0xdfe3e6, secondary: 0x4a6fa5 },
+  { name: '竹翠', primary: 0x4f7942, secondary: 0xe9dcc0 },
+  { name: '绛紫', primary: 0x5e3a6e, secondary: 0xc9a227 },
+  { name: '赭石', primary: 0x8b5a2b, secondary: 0x2e2a24 },
+  { name: '霜蓝', primary: 0x3b5f8a, secondary: 0xf0e6d2 },
+];
+
+const _top = new THREE.Vector3();
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3();
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
+const nowS = () => performance.now() / 1000;
+
+function weaponInfo(w) { return (M.WEAPONS && M.WEAPONS[w]) || { id: w, name: w, speed: 1, reach: 1.4, dmgMul: 1, color: 0xffffff }; }
+export function weaponName(w) { return weaponInfo(w).name || w; }
+function anim(name) { return M.ANIMS ? M.ANIMS[name] : null; }
+function animFor(fn, name, w) {
+  try { if (typeof M[fn] === 'function') { const a = M[fn](w); if (a) return a; } } catch (e) { /* ignore */ }
+  return anim(name);
+}
+function sampleAnim(a, t) {
+  if (!a || !a.frames || !a.frames.length) return {};
+  const dur = a.dur || (a.frames[a.frames.length - 1].t) || 1;
+  if (a.loop) return M.samplePose(a.frames, ((t % dur) + dur) % dur, true);
+  return M.samplePose(a.frames, clamp(t, 0, dur), false);
+}
+function blend(a, b, w) {
+  if (w <= 0.001) return a;
+  if (w >= 0.999) return b;
+  return M.blendPose(a, b, w);
+}
+export function getMove(w, id) { const t = M.MOVES && M.MOVES[w]; return (t && t[id]) || null; }
+
+// 线段-线段最近距离
+function segSegDist(p1, q1, p2, q2) {
+  const d1 = _v1.subVectors(q1, p1), d2 = _v2.subVectors(q2, p2), r = _v3.subVectors(p1, p2);
+  const a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r);
+  let s, t;
+  if (a <= 1e-8 && e <= 1e-8) return p1.distanceTo(p2);
+  if (a <= 1e-8) { s = 0; t = clamp(f / e, 0, 1); }
+  else {
+    const c = d1.dot(r);
+    if (e <= 1e-8) { t = 0; s = clamp(-c / a, 0, 1); }
+    else {
+      const b = d1.dot(d2), den = a * e - b * b;
+      s = den !== 0 ? clamp((b * f - c * e) / den, 0, 1) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) { t = 0; s = clamp(-c / a, 0, 1); } else if (t > 1) { t = 1; s = clamp((b - c) / a, 0, 1); }
+    }
+  }
+  const cx = p1.x + d1.x * s - (p2.x + d2.x * t), cy = p1.y + d1.y * s - (p2.y + d2.y * t), cz = p1.z + d1.z * s - (p2.z + d2.z * t);
+  return Math.sqrt(cx * cx + cy * cy + cz * cz);
+}
+
+let _uid = 0;
+
+export class Fighter {
+  constructor(opts) {
+    this.id = opts.id || ('f' + (++_uid));
+    this.name = opts.name || '无名';
+    this.team = opts.team || this.id;
+    this.weapon = opts.weapon || 'sword';
+    this.colors = Object.assign({ primary: 0x2f5d62, secondary: 0xd9cfb4 }, opts.colors || {});
+    this.local = opts.local !== false;
+    this.isPlayer = !!opts.isPlayer;
+    this.isBot = !!opts.isBot;
+    this.ctx = opts.ctx || {};
+    this.char = CH.createCharacter(this.colors);
+    this.root = this.char.root;
+    this.root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    this.ctx.scene && this.ctx.scene.add(this.root);
+    try { this.char.setWeapon(this.weapon); } catch (e) { console.warn('setWeapon', e); }
+    this.pos = this.root.position;
+    this.ry = 0;
+    this.vel = new THREE.Vector3();
+    this.vy = 0; this.grounded = true;
+    this.maxHp = 100; this.hp = 100; this.qi = 0;
+    this.alive = true;
+    this.state = 'idle'; this.st = 0;
+    this.move = null; this.t = 0;
+    this.buf = {}; this.queued = null;
+    this.intent = { move: new THREE.Vector3(), block: false };
+    this.hitsDone = new Set();
+    this.hitStop = 0; this.stunDur = 0; this.heavyStun = false;
+    this.spawnProt = 0; this.blockPressAge = 9; this.sinceDodge = 9; this.blockHitT = 0;
+    this.airAtkUsed = false; this.flash = 0; this.opacity = 1; this.deadT = 0;
+    this.kills = 0; this.deaths = 0; this.dmgDealt = 0; this.combo = 0; this.comboT = 0; this.maxCombo = 0;
+    this.lastAttacker = null; this.lastAttackerT = 0;
+    // 动画
+    this.idleT = Math.random() * 3; this.runT = 0; this.speed = 0;
+    this.animKey = ''; this.animT = 0; this.lastPose = null; this.fromPose = null; this.fadeT = 1; this.fadeDur = 0.1;
+    this.trailOn = false; this.auraOn = false; this.sfxDone = new Set();
+    // 远端
+    this.snaps = []; this.remoteInv = false; this.lastSnapT = 0;
+    this.facing = new THREE.Vector3(0, 0, 1);
+    this.updatePose(0);
+  }
+
+  // ---------- 输入接口（玩家 / AI 共用） ----------
+  press(a) {
+    this.buf[a] = BUF_T;
+    if (a === 'block') this.blockPressAge = 0;
+  }
+  take(a) { if (this.buf[a] > 0) { delete this.buf[a]; return true; } return false; }
+  peek(a) { return this.buf[a] > 0; }
+
+  get weaponInfo() { return weaponInfo(this.weapon); }
+  forward(out = new THREE.Vector3()) { return out.set(Math.sin(this.ry), 0, Math.cos(this.ry)); }
+  isAttacking() { return this.state === 'attack' && !!this.move; }
+  // 是否处于出招前摇（给 AI 判断防御）
+  attackThreat() {
+    if (!this.isAttacking()) return null;
+    const hits = this.move.hits || [];
+    for (const h of hits) if (this.t < h.t1) return { timeToHit: Math.max(0, h.t0 - this.t) / (this.weaponInfo.speed || 1), hit: h };
+    return null;
+  }
+  firstHitT() { const h = this.move && this.move.hits && this.move.hits[0]; return h ? h.t0 : 0.15; }
+  isInvulnerable() {
+    if (!this.alive) return true;
+    if (!this.local) return this.remoteInv;
+    if (this.spawnProt > 0) return true;
+    if (this.state === 'dodge' && this.st >= IFRAME0 && this.st <= IFRAME1) return true;
+    if (this.state === 'getup' || (this.state === 'down' && this.st > 0.15)) return true;
+    if (this.state === 'attack' && this.move && this.move.invuln && this.t >= this.move.invuln[0] && this.t <= this.move.invuln[1]) return true;
+    return false;
+  }
+  isBlocking() { return this.state === 'block'; }
+  canAct() { return ['idle', 'block', 'land'].includes(this.state); }
+
+  setState(s) { this.state = s; this.st = 0; }
+
+  sfx(name, opts) { this.ctx.sfx && this.ctx.sfx(name, this.pos, opts); }
+
+  setWeapon(w) {
+    if (!w || w === this.weapon && this._wset) return;
+    this.weapon = w; this._wset = true;
+    try { this.char.setWeapon(w); } catch (e) { console.warn('setWeapon', e); }
+    this.root.traverse(o => { if (o.isMesh) o.castShadow = true; });
+    this.endTrails();
+  }
+
+  // ---------- 出招 ----------
+  findLockTarget(range = 4, cone = 70 * Math.PI / 180) {
+    const list = this.ctx.fighters ? this.ctx.fighters() : [];
+    let best = null, bd = 1e9;
+    const baseDir = this.intent.move.lengthSq() > 0.04 ? Math.atan2(this.intent.move.x, this.intent.move.z) : this.ry;
+    for (const o of list) {
+      if (o === this || !o.alive || o.team === this.team) continue;
+      const dx = o.pos.x - this.pos.x, dz = o.pos.z - this.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > range || Math.abs(o.pos.y - this.pos.y) > 2.5) continue;
+      const ang = Math.abs(wrapA(Math.atan2(dx, dz) - baseDir));
+      if (ang > cone) continue;
+      const score = d + ang * 1.2;
+      if (score < bd) { bd = score; best = o; }
+    }
+    return best;
+  }
+  faceToward(o, maxStep = Infinity) {
+    const want = Math.atan2(o.pos.x - this.pos.x, o.pos.z - this.pos.z);
+    const d = wrapA(want - this.ry);
+    this.ry += clamp(d, -maxStep, maxStep);
+  }
+
+  startMove(id) {
+    const mv = getMove(this.weapon, id);
+    if (!mv) return false;
+    if (mv.qiCost) { if (this.qi < mv.qiCost) return false; this.qi -= mv.qiCost; }
+    // 先朝输入方向
+    if (this.intent.move.lengthSq() > 0.04) this.ry = Math.atan2(this.intent.move.x, this.intent.move.z);
+    this.lockTarget = this.findLockTarget(id === 'special' ? 7 : 4.5);
+    if (this.lockTarget) this.faceToward(this.lockTarget);
+    this.move = mv; this.moveId = id; this.t = 0;
+    this.hitsDone.clear(); this.queued = null; this.sfxDone.clear();
+    this.setState('attack');
+    if (!mv.air && this.grounded) { this.vel.multiplyScalar(0.3); }
+    if (mv.air) this.airAtkUsed = true;
+    this.ctx.onMoveStart && this.ctx.onMoveStart(this, mv, id);
+    return true;
+  }
+
+  startDodge() {
+    const m = this.intent.move;
+    if (m.lengthSq() > 0.04) this.ry = Math.atan2(m.x, m.z);
+    this.dodgeDir = this.forward(new THREE.Vector3());
+    this.endTrails();
+    this.move = null;
+    this.setState('dodge');
+    this.sfx('dodge', { vol: 0.7 });
+    this.ctx.fx && this.ctx.fx.dust(this.pos.clone().setY(this.pos.y + 0.05), 0.6);
+  }
+
+  tryStartAttack() {
+    const recentDodge = this.sinceDodge < 0.25 || (this.state === 'dodge' && this.st > 0.12);
+    if (this.peek('special') && this.qi >= 100 && getMove(this.weapon, 'special')) { this.take('special'); return this.startMove('special'); }
+    if (this.peek('light')) { this.take('light'); return this.startMove(recentDodge && getMove(this.weapon, 'dashAtk') ? 'dashAtk' : 'light1'); }
+    if (this.peek('heavy')) { this.take('heavy'); return this.startMove(recentDodge && getMove(this.weapon, 'dashAtk') ? 'dashAtk' : 'heavy1'); }
+    return false;
+  }
+
+  // ---------- 主更新（本地模拟） ----------
+  update(dt, world) {
+    if (!this.local) { this.updateRemote(dt); return; }
+    for (const k in this.buf) { this.buf[k] -= dt; if (this.buf[k] <= 0) delete this.buf[k]; }
+    this.blockPressAge += dt; this.sinceDodge += dt;
+    if (this.spawnProt > 0) this.spawnProt -= dt;
+    if (this.comboT > 0) { this.comboT -= dt; if (this.comboT <= 0) this.combo = 0; }
+    if (this.blockHitT > 0) this.blockHitT -= dt;
+    this.flash = Math.max(0, this.flash - dt * 6);
+    if (this.hitStop > 0) {
+      this.hitStop -= dt;
+      this.char.setFlash && this.char.setFlash(this.flash);
+      return;
+    }
+    this.st += dt;
+    const im = this.intent.move;
+    const spd = this.weaponInfo.speed || 1;
+
+    switch (this.state) {
+      case 'idle': case 'move': case 'land': {
+        if (this.state === 'land' && this.st > 0.14) this.setState('idle');
+        if (!this.grounded) { this.setState('fall'); break; }
+        if (this.take('dodge')) { this.startDodge(); break; }
+        if (this.take('jump')) { this.vy = JUMP_V; this.grounded = false; this.setState('jump'); this.sfx('jump', { vol: 0.6 }); break; }
+        if (this.tryStartAttack()) break;
+        if (this.intent.block) { this.setState('block'); break; }
+        if (this.take('pickup') && this.ctx.tryPickup && this.ctx.tryPickup(this)) { this.setState('pickup'); break; }
+        this.locomote(dt, RUN, 14);
+        if (this.state !== 'land') this.state = this.speed > 0.4 ? 'move' : 'idle';
+        break;
+      }
+      case 'pickup':
+        this.friction(dt, 14);
+        if (this.st > 0.4) this.setState('idle');
+        break;
+      case 'jump': case 'fall': {
+        if (this.vy < 0 && this.state === 'jump') this.state = 'fall';
+        if (this.peek('light') || this.peek('heavy')) {
+          if (!this.airAtkUsed && getMove(this.weapon, 'airAtk')) { this.take('light'); this.take('heavy'); this.startMove('airAtk'); break; }
+        }
+        if (this.peek('special') && this.qi >= 100) { this.take('special'); if (this.startMove('special')) break; }
+        this.locomote(dt, RUN, 3.5);
+        break;
+      }
+      case 'block': {
+        if (!this.intent.block) { this.setState('idle'); break; }
+        if (this.take('dodge')) { this.startDodge(); break; }
+        if (this.st > 0.08 && this.tryStartAttack()) break;
+        if (this.take('jump')) { this.vy = JUMP_V; this.grounded = false; this.setState('jump'); break; }
+        this.locomote(dt, BLOCK_WALK, 12, true);
+        const t = this.findLockTarget(6, Math.PI);
+        if (t) this.faceToward(t, dt * 10);
+        break;
+      }
+      case 'dodge': {
+        const k = this.st / DODGE_DUR;
+        const s = DODGE_SPEED * (k < 0.6 ? 1 : Math.max(0, 1 - (k - 0.6) / 0.4)) ;
+        this.vel.x = this.dodgeDir.x * s; this.vel.z = this.dodgeDir.z * s;
+        if (this.st > 0.28 && (this.peek('light') || this.peek('heavy'))) { if (this.tryStartAttack()) break; }
+        if (this.st >= DODGE_DUR) { this.sinceDodge = 0; this.setState(this.grounded ? 'idle' : 'fall'); }
+        break;
+      }
+      case 'attack': this.updateAttack(dt, spd); break;
+      case 'hitstun': case 'guardBroken': case 'parried':
+        this.friction(dt, 6);
+        if (this.st >= this.stunDur) this.setState(this.grounded ? 'idle' : 'fall');
+        break;
+      case 'launched':
+        this.friction(dt, 0.8);
+        if (this.grounded && this.st > 0.1) {
+          this.setState('down'); this.sfx('land', { vol: 1 });
+          this.ctx.fx && this.ctx.fx.dust(this.pos.clone(), 1.2);
+          this.ctx.shake && this.isPlayer && this.ctx.shake(0.12, 0.2);
+        }
+        break;
+      case 'down':
+        this.friction(dt, 8);
+        if (this.st > 0.7 || (this.st > 0.35 && (this.take('dodge') || this.take('jump')))) this.setState('getup');
+        break;
+      case 'getup':
+        this.friction(dt, 10);
+        if (this.st > 0.55) this.setState('idle');
+        break;
+      case 'victory':
+        this.friction(dt, 10);
+        break;
+      case 'dead':
+        this.deadT += dt;
+        this.friction(dt, 4);
+        if (this.deadT > 1.6) this.char.setOpacity && this.char.setOpacity(this.opacity = Math.max(0, 1 - (this.deadT - 1.6) / 1.0));
+        break;
+    }
+
+    this.physics(dt, world);
+    this.updatePose(dt);
+    // 刃的世界坐标依赖最新矩阵
+    if (this.state === 'attack' || this.trailOn) this.root.updateMatrixWorld(true);
+    if (this.state === 'attack' && this.move) this.checkHits();
+    this.updateTrails();
+    this.updateAura();
+  }
+
+  locomote(dt, maxSpeed, accel, keepFacing = false) {
+    const im = this.intent.move;
+    const tx = im.x * maxSpeed, tz = im.z * maxSpeed;
+    const k = 1 - Math.exp(-accel * dt);
+    this.vel.x += (tx - this.vel.x) * k;
+    this.vel.z += (tz - this.vel.z) * k;
+    if (!keepFacing && im.lengthSq() > 0.01) {
+      const want = Math.atan2(im.x, im.z);
+      this.ry += wrapA(want - this.ry) * Math.min(1, dt * (this.grounded ? 14 : 5));
+    }
+  }
+  friction(dt, k) {
+    if (!this.grounded && k > 2) k = 0.8;
+    const f = Math.exp(-k * dt);
+    this.vel.x *= f; this.vel.z *= f;
+  }
+
+  updateAttack(dt, spd) {
+    const mv = this.move;
+    const prevT = this.t;
+    this.t += dt * spd;
+    const t = this.t;
+    // 软锁定：命中前持续转向目标
+    if (this.lockTarget && this.lockTarget.alive && t < this.firstHitT() + 0.05) this.faceToward(this.lockTarget, dt * 12);
+    // 突进
+    let lunging = false;
+    if (mv.lunge) for (const l of mv.lunge) {
+      if (t >= l.t0 && t <= l.t1) {
+        lunging = true;
+        let s = l.speed;
+        // 接近目标时减速，避免穿过
+        if (this.lockTarget && this.lockTarget.alive) {
+          const d = Math.hypot(this.lockTarget.pos.x - this.pos.x, this.lockTarget.pos.z - this.pos.z);
+          if (d < 1.1 && !mv.qiCost) s *= 0.15;
+        }
+        const f = this.forward(_v4);
+        this.vel.x = f.x * s; this.vel.z = f.z * s;
+      }
+    }
+    if (!lunging) this.friction(dt, 12);
+    if (mv.rise) for (const r of mv.rise) if (t >= r.t0 && t <= r.t1) { this.vy = r.speed; this.grounded = false; }
+    if (mv.air && !this.grounded && !(mv.rise && mv.rise.length)) { /* 空中招下坠加速 */ }
+    // 挥砍音效
+    const hits = mv.hits || [];
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i], st0 = Math.max(0, h.t0 - 0.06);
+      if (prevT <= h.t0 && t > h.t0) this.ctx.onHitWindow && this.ctx.onHitWindow(this, h, i);
+      if (prevT <= st0 && t > st0 && !this.sfxDone.has(i)) {
+        this.sfxDone.add(i);
+        const name = mv.sfx || (h.knock === 'light' ? 'swing' : 'swingHeavy');
+        this.sfx(name === 'special' ? 'swingHeavy' : name, { vol: 0.8, pitch: 0.9 + Math.random() * 0.2 });
+      }
+    }
+    // 连招输入
+    const cancelAt = mv.cancelAt != null ? mv.cancelAt : mv.dur * 0.7;
+    if (t >= Math.max(0.08, cancelAt - 0.45)) {
+      if (this.take('light')) this.queued = 'light';
+      else if (this.take('heavy')) this.queued = 'heavy';
+    }
+    if (t >= cancelAt) {
+      if (this.peek('special') && this.qi >= 100 && this.moveId !== 'special') { this.take('special'); if (this.startMove('special')) return; }
+      if (this.queued) {
+        const q = this.queued; this.queued = null;
+        let nid = mv.next && mv.next[q];
+        if (!nid && q === 'heavy' && /^light/.test(this.moveId || '')) nid = 'heavy1';
+        if (!nid && q === 'light' && !mv.next && !mv.air && this.moveId !== 'light1') nid = 'light1';
+        if (nid && getMove(this.weapon, nid) && (!getMove(this.weapon, nid).air || !this.grounded || nid === 'airAtk')) { if (this.startMove(nid)) return; }
+      }
+      if (this.take('dodge') && this.grounded) { this.startDodge(); return; }
+      if (this.grounded && this.intent.block && t > cancelAt + 0.1) { this.move = null; this.setState('block'); return; }
+    }
+    // 空中招式落地
+    if (mv.air && this.grounded && t > 0.12 && !(mv.rise && mv.rise.some(r => t <= r.t1))) {
+      if (t < mv.dur - 0.15) this.t = Math.max(this.t, mv.dur - 0.15);
+    }
+    if (this.t >= mv.dur) {
+      this.move = null; this.moveId = null; this.lockTarget = null;
+      this.endTrails();
+      this.setState(this.grounded ? 'idle' : 'fall');
+      // 连招结束后的跟手：保留缓冲让玩家立刻重新起手
+    }
+  }
+
+  physics(dt, world) {
+    if (!world) return;
+    const p = this.pos;
+    p.x += this.vel.x * dt; p.z += this.vel.z * dt;
+    // 碰撞体推出
+    const cols = world.colliders || [];
+    const y0 = p.y + 0.25, y1 = p.y + 1.7;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < cols.length; i++) {
+        const b = cols[i];
+        if (b.max.y <= y0 || b.min.y >= y1) continue;
+        if (p.x < b.min.x - BODY_R || p.x > b.max.x + BODY_R || p.z < b.min.z - BODY_R || p.z > b.max.z + BODY_R) continue;
+        const cx = clamp(p.x, b.min.x, b.max.x), cz = clamp(p.z, b.min.z, b.max.z);
+        let dx = p.x - cx, dz = p.z - cz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > 1e-8) {
+          if (d2 >= BODY_R * BODY_R) continue;
+          const d = Math.sqrt(d2), push = BODY_R - d;
+          p.x += dx / d * push; p.z += dz / d * push;
+          // 去掉朝墙速度分量
+          const nx = dx / d, nz = dz / d, vn = this.vel.x * nx + this.vel.z * nz;
+          if (vn < 0) { this.vel.x -= vn * nx; this.vel.z -= vn * nz; }
+        } else {
+          // 在盒子内部：沿最短轴推出
+          const l = p.x - b.min.x, r = b.max.x - p.x, n = p.z - b.min.z, f = b.max.z - p.z;
+          const m = Math.min(l, r, n, f);
+          if (m === l) p.x = b.min.x - BODY_R; else if (m === r) p.x = b.max.x + BODY_R;
+          else if (m === n) p.z = b.min.z - BODY_R; else p.z = b.max.z + BODY_R;
+        }
+      }
+    }
+    const bd = world.bounds;
+    if (bd) { p.x = clamp(p.x, bd.minX + 0.3, bd.maxX - 0.3); p.z = clamp(p.z, bd.minZ + 0.3, bd.maxZ - 0.3); }
+    // 竖直
+    const g = world.groundAt ? world.groundAt(p.x, p.z, p.y) : 0;
+    if (this.grounded) {
+      if (g < p.y - 0.4) { this.grounded = false; this.vy = 0; }
+      else p.y = g;
+    }
+    if (!this.grounded) {
+      const grav = this.state === 'launched' ? GRAVITY * 0.85 : GRAVITY;
+      this.vy -= grav * dt;
+      if (this.vy < -30) this.vy = -30;
+      p.y += this.vy * dt;
+      const g2 = world.groundAt ? world.groundAt(p.x, p.z, p.y) : 0;
+      if (p.y <= g2 && this.vy <= 0) {
+        p.y = g2; const impact = -this.vy; this.vy = 0; this.grounded = true; this.airAtkUsed = false;
+        if (this.state === 'jump' || this.state === 'fall') {
+          this.setState('land'); this.sfx('land', { vol: Math.min(1, impact / 10) });
+          if (impact > 6 && this.ctx.fx) this.ctx.fx.dust(p.clone(), 0.5);
+        }
+      }
+    }
+    if (world.killY != null && p.y < world.killY && this.alive) { this.hp = 0; this.die(this.lastAttackerT > nowS() - 6 ? this.lastAttacker : null, 'fall'); }
+  }
+
+  // ---------- 命中检测（攻击方） ----------
+  checkHits() {
+    const mv = this.move, hits = mv.hits || [];
+    const t = this.t;
+    let segs = null;
+    const list = this.ctx.fighters ? this.ctx.fighters() : [];
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      if (t < h.t0 || t > h.t1) continue;
+      for (const o of list) {
+        if (o === this || !o.alive || o.team === this.team) continue;
+        const key = i + ':' + o.id;
+        if (h.hitOnce === false) {
+          const last = this.hitsDone.has(key) ? this['_hk' + key] || 0 : -1;
+          if (last >= 0 && t - last < 0.15) continue;
+        } else if (this.hitsDone.has(key)) continue;
+        const dx = o.pos.x - this.pos.x, dz = o.pos.z - this.pos.z, dy = o.pos.y - this.pos.y;
+        const hd = Math.hypot(dx, dz);
+        let hit = false;
+        if (h.aoe) hit = hd <= h.aoe + 0.3 && Math.abs(dy) < 2.6;
+        else {
+          if (hd > 6 || Math.abs(dy) > 3) continue;
+          if (!segs) { try { segs = this.char.weaponSegments() || []; } catch (e) { segs = []; } }
+          _v4.set(o.pos.x, o.pos.y + 0.35, o.pos.z);
+          const top = _top.set(o.pos.x, o.pos.y + 1.55, o.pos.z);
+          for (const s of segs) { if (segSegDist(s.base, s.tip, _v4, top) < HIT_R) { hit = true; break; } }
+          if (!hit) {
+            const reach = (this.weaponInfo.reach || 1.4) + 0.55;
+            const ang = Math.abs(wrapA(Math.atan2(dx, dz) - this.ry));
+            hit = hd <= reach && ang < 0.9 && dy > -1.2 && dy < 1.6;
+          }
+        }
+        if (!hit) continue;
+        this.hitsDone.add(key); this['_hk' + key] = t;
+        const len = hd > 1e-4 ? hd : 1;
+        const dir = hd > 1e-4 ? { x: dx / len, z: dz / len } : { x: Math.sin(this.ry), z: Math.cos(this.ry) };
+        const info = {
+          dmg: Math.round((h.dmg || 8) * (this.weaponInfo.dmgMul || 1) * 10) / 10,
+          knock: h.knock || 'light', push: h.push != null ? h.push : 1,
+          guardBreak: !!h.guardBreak, dir, weapon: this.weapon,
+          moveId: this.moveId, moveName: mv.name || '', special: !!mv.qiCost,
+          attacker: this.id,
+        };
+        this.ctx.dealHit && this.ctx.dealHit(this, o, info);
+      }
+    }
+  }
+
+  // 攻击方收到命中确认（本地或远端结果）
+  onHitConfirmed(result, info) {
+    if (!result) return;
+    if (result.type === 'hit' || result.type === 'guardBreak') {
+      this.qi = Math.min(100, this.qi + (info && info.special ? 0 : 8));
+      this.combo++; this.comboT = 1.5;
+      this.maxCombo = Math.max(this.maxCombo, this.combo);
+      this.dmgDealt += result.dmg || 0;
+      this.hitStop = Math.max(this.hitStop, info && info.knock !== 'light' ? 0.11 : 0.065);
+    } else if (result.type === 'block') {
+      this.hitStop = Math.max(this.hitStop, 0.05);
+      this.dmgDealt += result.dmg || 0;
+    } else if (result.type === 'parry') {
+      this.applyParried();
+    }
+  }
+  applyParried() {
+    if (!this.alive) return;
+    this.move = null; this.endTrails();
+    this.stunDur = 0.7; this.setState('parried');
+    this.vel.multiplyScalar(0);
+  }
+
+  // ---------- 受击（受害方权威） ----------
+  receiveHit(info, attacker) {
+    if (!this.alive || this.isInvulnerable()) return null;
+    const dir = info.dir || { x: 0, z: 1 };
+    const fx = Math.sin(this.ry), fz = Math.cos(this.ry);
+    const facingAtt = -(fx * dir.x + fz * dir.z) > -0.15; // 攻击方在前方
+    if (attacker) { this.lastAttacker = attacker; this.lastAttackerT = nowS(); }
+    let dmg = info.dmg || 0;
+    const pushS = Math.min(16, (info.push != null ? info.push : 1) * 4.5);
+    if (this.state === 'block' && facingAtt && !info.special) {
+      if (this.blockPressAge <= PARRY_WIN && !info.guardBreak) {
+        this.qi = Math.min(100, this.qi + 6);
+        this.blockPressAge = 9;
+        return { type: 'parry', dmg: 0 };
+      }
+      if (info.guardBreak || info.knock === 'heavy' || info.knock === 'launch' || info.knock === 'down') {
+        dmg *= 0.4;
+        this.hp -= dmg; this.qi = Math.min(100, this.qi + 3);
+        this.stunDur = 0.8; this.setState('guardBroken');
+        this.vel.x = dir.x * pushS * 0.6; this.vel.z = dir.z * pushS * 0.6;
+        this.hitStop = 0.1; this.flash = 0.6;
+        if (this.hp <= 0) { this.hp = 0; this.die(attacker); return { type: 'guardBreak', dmg, killed: true }; }
+        return { type: 'guardBreak', dmg };
+      }
+      dmg *= 0.2;
+      this.hp -= dmg; this.qi = Math.min(100, this.qi + 3);
+      this.blockHitT = 0.25;
+      this.vel.x = dir.x * pushS * 0.4; this.vel.z = dir.z * pushS * 0.4;
+      this.hitStop = 0.05;
+      if (this.hp <= 0) { this.hp = 0; this.die(attacker); return { type: 'block', dmg, killed: true }; }
+      return { type: 'block', dmg };
+    }
+    // 正常受击
+    this._hitN = ((this._hitN || 0) + 1) % 8;
+    this.hp -= dmg;
+    this.qi = Math.min(100, this.qi + 5);
+    this.flash = 1;
+    this.hitStop = info.knock === 'light' ? 0.065 : 0.11;
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this.vel.x = dir.x * pushS * 1.3; this.vel.z = dir.z * pushS * 1.3;
+      if (info.knock !== 'light') { this.vy = 4.5; this.grounded = false; }
+      this.die(attacker);
+      return { type: 'hit', dmg, killed: true };
+    }
+    const armored = this.state === 'attack' && this.move && this.move.superArmor;
+    if (armored) return { type: 'hit', dmg, armored: true };
+    this.move = null; this.endTrails();
+    const airborne = !this.grounded || this.state === 'launched';
+    if (airborne) this.juggle = (this.juggle || 0) + 1; else this.juggle = 0;
+    // 浮空连击上限：第 5 下起直接打落
+    const kn = airborne && this.juggle >= 5 ? 'down' : info.knock;
+    if (kn === 'launch' || kn === 'down' || airborne) {
+      this.setState('launched');
+      this.vy = kn === 'launch' ? (airborne ? 6.2 : 7.8) : kn === 'down' ? (airborne ? -2 : 3.6) : Math.max(this.vy, 4.2);
+      this.grounded = false;
+      const hs = kn === 'down' ? pushS * 1.4 : airborne ? pushS * 0.5 : pushS * 0.35;
+      this.vel.x = dir.x * hs; this.vel.z = dir.z * hs;
+    } else {
+      this.heavyStun = info.knock === 'heavy';
+      this.stunDur = this.heavyStun ? 0.6 : 0.36;
+      this.setState('hitstun');
+      const hs = this.heavyStun ? pushS : pushS * 0.55;
+      this.vel.x = dir.x * hs; this.vel.z = dir.z * hs;
+    }
+    // 受击时转向攻击者
+    this.ry = Math.atan2(-dir.x, -dir.z);
+    return { type: 'hit', dmg };
+  }
+
+  die(killer, cause) {
+    if (!this.alive) return;
+    this.alive = false; this.hp = 0;
+    this.move = null; this.endTrails();
+    this.setState('dead'); this.deadT = 0; this.deaths++;
+    this.combo = 0; this.qi = 0;
+    if (this.auraOn) { this.ctx.fx && this.ctx.fx.aura(this.root, 0xffd27a, false); this.auraOn = false; }
+    this.sfx('death');
+    this.ctx.onDeath && this.ctx.onDeath(this, killer, cause);
+  }
+
+  respawn(pos, ry = 0) {
+    this.alive = true; this.hp = this.maxHp; this.qi = 0;
+    this.pos.copy(pos); this.vel.set(0, 0, 0); this.vy = 0; this.grounded = true;
+    this.ry = ry; this.setState('idle'); this.move = null;
+    this.spawnProt = 1.5; this.opacity = 1; this.deadT = 0;
+    this.char.setOpacity && this.char.setOpacity(1);
+    this.buf = {}; this.fromPose = null; this.animKey = '';
+    this.snaps.length = 0;
+  }
+
+  setVictory() { if (this.alive) { this.move = null; this.endTrails(); this.setState('victory'); } }
+
+  // ---------- 动画 ----------
+  currentAnim() {
+    const w = this.weapon, s = this.state;
+    switch (s) {
+      case 'attack': return this.move ? ['mv:' + (this.moveId || this.move.id), this.move, this.t] : ['idle', animFor('getIdle', 'idle', w), this.idleT];
+      case 'jump': return ['jump', anim('jump'), this.st];
+      case 'fall': return ['fall', anim('fall'), this.st];
+      case 'land': return ['land', anim('land'), this.st];
+      case 'block': return ['block', animFor('getBlock', 'block', w), this.st];
+      case 'dodge': { const a = anim('dodge'); return ['dodge', a, this.st / DODGE_DUR * ((a && a.dur) || DODGE_DUR)]; }
+      case 'hitstun': { const a = anim(this.heavyStun ? 'hitHeavy' : 'hitLight'); return ['hit' + (this.heavyStun ? 'H' : 'L') + (this._hitN || 0), a, this.st / (this.stunDur || 0.4) * ((a && a.dur) || 0.4)]; }
+      case 'guardBroken': case 'parried': { const a = anim('guardBroken'); return ['gb', a, this.st / (this.stunDur || 0.8) * ((a && a.dur) || 0.8)]; }
+      case 'launched': { const a = anim('knockdown'); return ['kd', a, Math.min(this.st, ((a && a.dur) || 0.6) * 0.45)]; }
+      case 'down': { const a = anim('knockdown'); const d = (a && a.dur) || 0.6; return ['kd', a, d * 0.45 + this.st * 1.5]; }
+      case 'getup': { const a = anim('getup'); return ['getup', a, this.st / 0.55 * ((a && a.dur) || 0.55)]; }
+      case 'dead': return ['death', anim('death'), this.st];
+      case 'victory': return ['victory', anim('victory'), this.st];
+      case 'pickup': { const a = anim('pickup'); return ['pickup', a, this.st / 0.4 * ((a && a.dur) || 0.4)]; }
+      default: return ['loco', null, 0];
+    }
+  }
+
+  updatePose(dt) {
+    this.idleT += dt;
+    const hs = Math.hypot(this.vel.x, this.vel.z);
+    this.speed = this.local ? hs : this.speed;
+    const [key, a, t] = this.currentAnim();
+    let pose;
+    if (key === 'loco') {
+      const w = this.weapon;
+      const idle = sampleAnim(animFor('getIdle', 'idle', w), this.idleT);
+      const sp = this.speed;
+      if (sp > 0.15) {
+        const run = animFor('getRun', 'run', w);
+        const rd = (run && run.dur) || 0.7;
+        const prev = this.runT;
+        this.runT += dt * (0.55 + 0.45 * Math.min(1, sp / RUN));
+        // 脚步声：每半个周期一次
+        const ph0 = Math.floor(prev / rd * 2), ph1 = Math.floor(this.runT / rd * 2);
+        if (ph1 !== ph0 && this.grounded && sp > 1.5) this.sfx('step', { vol: 0.35, pitch: 0.85 + Math.random() * 0.3 });
+        const walk = anim('walk');
+        let moving = sampleAnim(run, this.runT);
+        if (walk && sp < 3) moving = blend(sampleAnim(walk, this.runT * 0.8), moving, clamp((sp - 1) / 2, 0, 1));
+        pose = blend(idle, moving, clamp(sp / 2.5, 0, 1));
+      } else pose = idle;
+    } else {
+      pose = sampleAnim(a, t);
+      if (key === 'block' && this.blockHitT > 0 && anim('blockHit')) pose = blend(pose, sampleAnim(anim('blockHit'), 0.25 - this.blockHitT), Math.min(1, this.blockHitT * 6));
+    }
+    if (key !== this.animKey) {
+      // 连招间切换更快
+      this.fadeDur = key.startsWith('mv:') && this.animKey.startsWith('mv:') ? 0.06 : key.startsWith('hit') ? 0.04 : 0.1;
+      if (this.lastPose) { this.fromPose = this.lastPose; this.fadeT = 0; }
+      this.animKey = key;
+    }
+    if (this.fromPose && this.fadeT < this.fadeDur) {
+      this.fadeT += dt;
+      pose = blend(this.fromPose, pose, clamp(this.fadeT / this.fadeDur, 0, 1));
+    } else this.fromPose = null;
+    this.lastPose = pose;
+    try { this.char.applyPose(pose); } catch (e) { /* 姿势数据异常时忽略 */ }
+    this.root.rotation.y = this.ry;
+    let fl = this.flash;
+    if (this.spawnProt > 0) fl = Math.max(fl, (Math.sin(this.spawnProt * 30) * 0.5 + 0.5) * 0.35);
+    this.char.setFlash && this.char.setFlash(fl);
+  }
+
+  updateTrails() {
+    const fx = this.ctx.fx;
+    if (!fx) return;
+    const mv = this.move;
+    let on = false;
+    if (this.state === 'attack' && mv && mv.trail !== false && this.alive) {
+      for (const h of mv.hits || []) if (this.t >= h.t0 - 0.05 && this.t <= h.t1 + 0.06) { on = true; break; }
+    }
+    if (on) {
+      let segs = [];
+      try { segs = this.char.weaponSegments() || []; } catch (e) { /* ignore */ }
+      const col = mv.qiCost ? 0xffd27a : (this.weaponInfo.color || 0xdfe8ff);
+      segs.forEach((s, i) => fx.trail(this.id + ':' + i, s.base, s.tip, col));
+      this.trailOn = true;
+    } else if (this.trailOn) this.endTrails();
+  }
+  endTrails() {
+    if (!this.trailOn || !this.ctx.fx) { this.trailOn = false; return; }
+    this.ctx.fx.endTrail(this.id + ':0'); this.ctx.fx.endTrail(this.id + ':1');
+    this.trailOn = false;
+  }
+  updateAura() {
+    const want = this.alive && (this.qi >= 100 || (this.state === 'attack' && this.move && this.move.qiCost));
+    if (want !== this.auraOn) {
+      this.auraOn = want;
+      this.ctx.fx && this.ctx.fx.aura(this.root, 0xffc65a, want);
+      if (want && this.qi >= 100) this.ctx.onQiFull && this.ctx.onQiFull(this);
+    }
+  }
+
+  // ---------- 联机：快照 ----------
+  snapshot() {
+    const r = v => Math.round(v * 100) / 100;
+    return {
+      id: this.id, p: [r(this.pos.x), r(this.pos.y), r(this.pos.z)], ry: r(this.ry),
+      s: this.state, m: this.moveId || null, mt: r(this.t), st: r(this.st),
+      hp: Math.round(this.hp * 10) / 10, qi: Math.round(this.qi), w: this.weapon,
+      inv: this.isInvulnerable() ? 1 : 0, al: this.alive ? 1 : 0, hs: this.heavyStun ? 1 : 0, sd: r(this.stunDur || 0),
+      bh: this.blockHitT > 0 ? 1 : 0,
+      k: this.kills, d: this.deaths, dd: Math.round(this.dmgDealt), mc: this.maxCombo,
+    };
+  }
+  pushSnapshot(s) {
+    const now = nowS();
+    this.snaps.push({ t: now, s });
+    while (this.snaps.length > 12) this.snaps.shift();
+    this.lastSnapT = now;
+  }
+  updateRemote(dt) {
+    this.flash = Math.max(0, this.flash - dt * 6);
+    this.idleT += dt;
+    const snaps = this.snaps;
+    if (!snaps.length) { this.updatePose(dt); return; }
+    const rt = nowS() - 0.1;
+    let a = snaps[0], b = snaps[snaps.length - 1];
+    for (let i = 0; i < snaps.length - 1; i++) {
+      if (snaps[i].t <= rt && snaps[i + 1].t >= rt) { a = snaps[i]; b = snaps[i + 1]; break; }
+    }
+    let k = b.t > a.t ? clamp((rt - a.t) / (b.t - a.t), 0, 1) : 1;
+    if (rt > b.t) { a = b; k = 1; }
+    // 复活/传送：大位移直接跳过插值
+    if (Math.abs(a.s.p[0] - b.s.p[0]) + Math.abs(a.s.p[2] - b.s.p[2]) > 6) { a = b; k = 1; }
+    const sa = a.s, sb = b.s;
+    const px = sa.p[0] + (sb.p[0] - sa.p[0]) * k, py = sa.p[1] + (sb.p[1] - sa.p[1]) * k, pz = sa.p[2] + (sb.p[2] - sa.p[2]) * k;
+    const ox = this.pos.x, oz = this.pos.z;
+    this.pos.set(px, py, pz);
+    this.ry = sa.ry + wrapA(sb.ry - sa.ry) * k;
+    if (dt > 0) {
+      const sp = Math.hypot(px - ox, pz - oz) / dt;
+      this.speed += (Math.min(sp, 9) - this.speed) * Math.min(1, dt * 10);
+    }
+    const s = k > 0.5 ? sb : sa;
+    const sameMove = s.m && s.m === sa.m && s.m === sb.m;
+    this.state = s.s; this.heavyStun = !!s.hs; this.stunDur = s.sd || 0.4;
+    this.blockHitT = s.bh ? 0.15 : 0;
+    this.st = sameMove ? sa.st + (sb.st - sa.st) * k : s.st;
+    if (s.m) {
+      const mv = getMove(s.w, s.m);
+      if (mv !== this.move) { this.move = mv; this.moveId = s.m; }
+      this.t = sameMove ? sa.mt + (sb.mt - sa.mt) * k : s.mt;
+    } else { this.move = null; this.moveId = null; }
+    if (s.w !== this.weapon) this.setWeapon(s.w);
+    this.hp = s.hp; this.qi = s.qi; this.remoteInv = !!s.inv;
+    this.dmgDealt = s.dd || 0; this.maxCombo = s.mc || 0;
+    const wasAlive = this.alive;
+    this.alive = !!s.al;
+    if (!this.alive) { this.deadT += dt; if (this.deadT > 1.6) this.char.setOpacity && this.char.setOpacity(Math.max(0, 1 - (this.deadT - 1.6))); }
+    else if (!wasAlive) { this.deadT = 0; this.char.setOpacity && this.char.setOpacity(1); }
+    this.grounded = !(this.state === 'jump' || this.state === 'fall' || this.state === 'launched');
+    this.updatePose(dt);
+    if (this.state === 'attack' || this.trailOn) this.root.updateMatrixWorld(true);
+    this.updateTrails();
+    this.updateAura();
+  }
+
+  dispose() {
+    this.endTrails();
+    if (this.auraOn && this.ctx.fx) this.ctx.fx.aura(this.root, 0xffc65a, false);
+    this.root.parent && this.root.parent.remove(this.root);
+    try { this.char.dispose(); } catch (e) { /* ignore */ }
+  }
+}
+
+// 两两推开
+export function separateFighters(list) {
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (!a.alive) continue;
+    for (let j = i + 1; j < list.length; j++) {
+      const b = list[j];
+      if (!b.alive) continue;
+      const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z;
+      if (Math.abs(b.pos.y - a.pos.y) > 1.5) continue;
+      const d2 = dx * dx + dz * dz, R = PUSH_R * 2;
+      if (d2 >= R * R) continue;
+      const d = Math.sqrt(d2) || 0.001, push = (R - d) * 0.5;
+      const nx = d2 > 1e-6 ? dx / d : 1, nz = d2 > 1e-6 ? dz / d : 0;
+      const wa = a.local ? (b.local ? 1 : 2) : 0, wb = b.local ? (a.local ? 1 : 2) : 0;
+      a.pos.x -= nx * push * wa; a.pos.z -= nz * push * wa;
+      b.pos.x += nx * push * wb; b.pos.z += nz * push * wb;
+    }
+  }
+}
+
+// ---------- 地上武器 ----------
+function glowTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,240,200,1)'); gr.addColorStop(0.3, 'rgba(255,200,110,0.55)'); gr.addColorStop(1, 'rgba(255,170,60,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+export function buildWeaponModel(w, color = 0xd8e0ea) {
+  const g = new THREE.Group();
+  const metal = new THREE.MeshStandardMaterial({ color, metalness: 0.85, roughness: 0.28, emissive: 0x332a18, emissiveIntensity: 0.6 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x4a2c1a, roughness: 0.8 });
+  const gold = new THREE.MeshStandardMaterial({ color: 0xc9a227, metalness: 0.9, roughness: 0.35 });
+  const cloth = new THREE.MeshStandardMaterial({ color: 0x9b2226, roughness: 0.9 });
+  const add = (geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.castShadow = true; g.add(m); return m; };
+  switch (w) {
+    case 'sword':
+      add(new THREE.BoxGeometry(0.045, 0.85, 0.012), metal, 0, 0.55);
+      add(new THREE.ConeGeometry(0.032, 0.08, 4), metal, 0, 1.01, 0, 0, Math.PI / 4);
+      add(new THREE.BoxGeometry(0.16, 0.03, 0.05), gold, 0, 0.12);
+      add(new THREE.CylinderGeometry(0.018, 0.02, 0.2, 8), wood, 0, 0);
+      add(new THREE.SphereGeometry(0.028, 8, 6), gold, 0, -0.11);
+      break;
+    case 'blade':
+      add(new THREE.BoxGeometry(0.09, 0.78, 0.014), metal, 0.015, 0.52, 0, 0, 0, -0.04);
+      add(new THREE.CylinderGeometry(0.06, 0.06, 0.02, 12), gold, 0, 0.12, 0, Math.PI / 2);
+      add(new THREE.CylinderGeometry(0.02, 0.022, 0.24, 8), wood, 0, -0.01);
+      add(new THREE.BoxGeometry(0.03, 0.12, 0.01), cloth, 0.03, -0.16, 0, 0, 0, 0.3);
+      break;
+    case 'spear':
+      add(new THREE.CylinderGeometry(0.022, 0.025, 2.1, 8), wood, 0, 0.6);
+      add(new THREE.ConeGeometry(0.045, 0.3, 4), metal, 0, 1.8);
+      add(new THREE.SphereGeometry(0.06, 8, 6), cloth, 0, 1.6);
+      break;
+    case 'daggers':
+      for (const s of [-1, 1]) {
+        const d = new THREE.Group(); d.position.x = s * 0.12; d.rotation.z = s * 0.15; g.add(d);
+        const b = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.38, 4), metal); b.position.y = 0.28; b.castShadow = true; d.add(b);
+        const h = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.12, 6), wood); h.position.y = 0.02; d.add(h);
+        const gd = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.02, 0.03), gold); gd.position.y = 0.09; d.add(gd);
+      }
+      break;
+    case 'hammer':
+      add(new THREE.CylinderGeometry(0.025, 0.03, 1.1, 8), wood, 0, 0.3);
+      add(new THREE.CylinderGeometry(0.13, 0.13, 0.26, 12), metal, 0, 0.9, 0, 0, 0, Math.PI / 2);
+      add(new THREE.TorusGeometry(0.13, 0.02, 6, 16), gold, 0.13, 0.9, 0, 0, Math.PI / 2);
+      add(new THREE.TorusGeometry(0.13, 0.02, 6, 16), gold, -0.13, 0.9, 0, 0, Math.PI / 2);
+      break;
+    default: // fists
+      for (const s of [-1, 1]) {
+        add(new THREE.CylinderGeometry(0.055, 0.05, 0.16, 10), cloth, s * 0.12, 0.2);
+        add(new THREE.BoxGeometry(0.1, 0.06, 0.08), metal, s * 0.12, 0.31);
+      }
+  }
+  return g;
+}
+
+export class WeaponPickups {
+  constructor(scene, world, seed = 1) {
+    this.scene = scene; this.group = new THREE.Group(); scene.add(this.group);
+    this.items = [];
+    this.autoRespawn = true; this.onRespawn = null;
+    let s = seed >>> 0 || 1;
+    this.rand = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const tex = glowTex();
+    this.glowMat = new THREE.SpriteMaterial({ map: tex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.8 });
+    this.beamMat = new THREE.MeshBasicMaterial({ color: 0xffd38a, transparent: true, opacity: 0.14, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    this.ringMat = new THREE.MeshBasicMaterial({ color: 0xffcf7a, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.beamGeo = new THREE.CylinderGeometry(0.28, 0.4, 2.6, 16, 1, true);
+    this.ringGeo = new THREE.RingGeometry(0.42, 0.5, 32);
+    const pts = (world && world.weaponSpawns) || [];
+    pts.forEach((p, i) => {
+      const node = new THREE.Group(); node.position.copy(p); this.group.add(node);
+      const beam = new THREE.Mesh(this.beamGeo, this.beamMat); beam.position.y = 1.3; node.add(beam);
+      const ring = new THREE.Mesh(this.ringGeo, this.ringMat); ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03; node.add(ring);
+      const glow = new THREE.Sprite(this.glowMat); glow.scale.set(1.4, 1.4, 1); glow.position.y = 1.0; node.add(glow);
+      const it = { i, pos: p.clone(), node, beam, ring, glow, model: null, weapon: null, active: false, timer: 0 };
+      this.items.push(it);
+      this.spawn(it);
+    });
+  }
+  pickWeapon() {
+    const ids = M.WEAPON_IDS || ['sword', 'blade', 'spear', 'daggers', 'hammer', 'fists'];
+    return ids[Math.floor(this.rand() * ids.length) % ids.length];
+  }
+  spawn(it, w) {
+    it.weapon = w || this.pickWeapon();
+    if (it.model) { it.node.remove(it.model); disposeTree(it.model); }
+    const info = weaponInfo(it.weapon);
+    it.model = buildWeaponModel(it.weapon, info.color || 0xd8e0ea);
+    const holder = new THREE.Group(); holder.add(it.model);
+    it.model.rotation.z = Math.PI * 0.42;
+    it.model.position.set(-0.3, 0, 0);
+    if (it.weapon === 'spear') { it.model.scale.setScalar(0.7); it.model.position.x = -0.5; }
+    it.holder = holder;
+    it.model = holder;
+    holder.position.y = 1.0;
+    it.node.add(holder);
+    it.active = true; it.node.visible = true;
+  }
+  update(dt, time) {
+    for (const it of this.items) {
+      if (!it.active) {
+        it.timer -= dt;
+        if (it.timer <= 0) {
+          if (this.autoRespawn) { this.spawn(it); this.onRespawn && this.onRespawn(it); }
+          else it.timer = 1e9; // 等待主机广播
+        }
+        continue;
+      }
+      it.model.rotation.y = time * 1.6 + it.i;
+      it.model.position.y = 1.0 + Math.sin(time * 2 + it.i) * 0.08;
+      const p = 0.75 + Math.sin(time * 3 + it.i) * 0.25;
+      it.glow.material.opacity = 0.8;
+      it.glow.scale.setScalar(1.2 + p * 0.4);
+      it.ring.scale.setScalar(1 + (time * 0.6 + it.i * 0.3) % 1 * 0.35);
+    }
+  }
+  nearest(pos, r = 1.5) {
+    let best = null, bd = r;
+    for (const it of this.items) {
+      if (!it.active) continue;
+      const d = Math.hypot(it.pos.x - pos.x, it.pos.z - pos.z);
+      if (d <= bd && Math.abs(it.pos.y - pos.y) < 1.6) { bd = d; best = it; }
+    }
+    return best;
+  }
+  take(i) {
+    const it = this.items[i];
+    if (!it || !it.active) return null;
+    it.active = false; it.node.visible = false; it.timer = 15;
+    return it.weapon;
+  }
+  setItem(i, weapon, active) {
+    const it = this.items[i]; if (!it) return;
+    if (active) this.spawn(it, weapon); else { it.active = false; it.node.visible = false; it.timer = 15; }
+  }
+  dispose() {
+    this.scene.remove(this.group);
+    disposeTree(this.group);
+    this.glowMat.map && this.glowMat.map.dispose();
+    this.glowMat.dispose(); this.beamMat.dispose(); this.ringMat.dispose(); this.beamGeo.dispose(); this.ringGeo.dispose();
+  }
+}
+function disposeTree(o) {
+  o.traverse(c => { if (c.isMesh) { c.geometry && c.geometry.dispose(); c.material && c.material.dispose && c.material.dispose(); } });
+}
