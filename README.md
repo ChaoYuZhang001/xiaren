@@ -6,6 +6,9 @@
 
 - **在线游玩**：https://chaoyuzhang001.github.io/xiaren/
 - **项目地址**：https://github.com/ChaoYuZhang001/xiaren
+- **实机宣传片**：https://chaoyuzhang001.github.io/xiaren/media/trailer.mp4
+
+[![侠刃 · 实机宣传片（点击播放）](media/trailer.jpg)](https://chaoyuzhang001.github.io/xiaren/media/trailer.mp4)
 
 ## 玩法
 
