@@ -203,6 +203,12 @@ export function build(scene, renderer) {
     const z = bz - half + i * (2 * half / 8), y = peak * (1 - Math.abs(z - bz) / half);
     for (const sx of [-1, 1]) mb.staticBox(matWoodDark, bx + sx * (bw / 2 - 0.05), y + 0.45, z, 0.12, 0.95, 0.12);
   }
+  // 栏杆碰撞：每一段按这段较低一端的桥面高度起算，人不会从栏杆中间穿出去
+  for (let i = 0; i < 8; i++) {
+    const za = bz - half + i * (2 * half / 8), zb = za + 2 * half / 8;
+    const ya = Math.min(peak * (1 - Math.abs(za - bz) / half), peak * (1 - Math.abs(zb - bz) / half));
+    for (const sx of [-1, 1]) mb.box(bx + sx * (bw / 2 - 0.05), ya + 0.5, (za + zb) / 2, 0.14, 1.0 + peak / 8, zb - za);
+  }
   mb.staticBox(matStone, bx, -0.1, bz - half - 0.3, bw + 0.6, 0.3, 0.8);
   mb.staticBox(matStone, bx, -0.1, bz + half + 0.3, bw + 0.6, 0.3, 0.8);
 

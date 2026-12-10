@@ -80,6 +80,52 @@ function segSegDist(p1, q1, p2, q2) {
 
 let _uid = 0;
 
+// 把身体（半径 BODY_R 的竖直圆柱，脚底以上 0.25–1.7 米）推出碰撞盒，并限制在地图边界内。
+// fromX/fromZ 是这次移动前的位置：中心已经进了盒子时，从进来的那一面推出去，不会被推到墙对面。
+// vel 不为空时去掉朝墙的速度分量。返回是否被推动过。
+function resolveWorld(p, vel, world, fromX, fromZ) {
+  const cols = world.colliders || [];
+  const ox = p.x, oz = p.z, y0 = p.y + 0.25, y1 = p.y + 1.7;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < cols.length; i++) {
+      const b = cols[i];
+      if (b.max.y <= y0 || b.min.y >= y1) continue;
+      if (p.x < b.min.x - BODY_R || p.x > b.max.x + BODY_R || p.z < b.min.z - BODY_R || p.z > b.max.z + BODY_R) continue;
+      const dx = p.x - clamp(p.x, b.min.x, b.max.x), dz = p.z - clamp(p.z, b.min.z, b.max.z), d2 = dx * dx + dz * dz;
+      let nx = 0, nz = 0;
+      if (d2 > 1e-8) {
+        if (d2 >= BODY_R * BODY_R) continue;
+        const d = Math.sqrt(d2);
+        nx = dx / d; nz = dz / d;
+        p.x += nx * (BODY_R - d); p.z += nz * (BODY_R - d);
+      } else {
+        // 中心在盒子里：沿移动线段找进来的那一面；找不到（本来就在里面）再沿最短轴推出
+        let side = -1;
+        if (fromX != null) {
+          const mx = p.x - fromX, mz = p.z - fromZ;
+          let best = -Infinity;
+          if (fromX <= b.min.x && mx > 1e-9) { const t = (b.min.x - fromX) / mx; if (t > best) { best = t; side = 0; } }
+          if (fromX >= b.max.x && mx < -1e-9) { const t = (b.max.x - fromX) / mx; if (t > best) { best = t; side = 1; } }
+          if (fromZ <= b.min.z && mz > 1e-9) { const t = (b.min.z - fromZ) / mz; if (t > best) { best = t; side = 2; } }
+          if (fromZ >= b.max.z && mz < -1e-9) { const t = (b.max.z - fromZ) / mz; if (t > best) { best = t; side = 3; } }
+        }
+        if (side < 0) {
+          const l = p.x - b.min.x, r = b.max.x - p.x, n = p.z - b.min.z, f = b.max.z - p.z, m = Math.min(l, r, n, f);
+          side = m === l ? 0 : m === r ? 1 : m === n ? 2 : 3;
+        }
+        if (side === 0) { p.x = b.min.x - BODY_R; nx = -1; }
+        else if (side === 1) { p.x = b.max.x + BODY_R; nx = 1; }
+        else if (side === 2) { p.z = b.min.z - BODY_R; nz = -1; }
+        else { p.z = b.max.z + BODY_R; nz = 1; }
+      }
+      if (vel) { const vn = vel.x * nx + vel.z * nz; if (vn < 0) { vel.x -= vn * nx; vel.z -= vn * nz; } }
+    }
+  }
+  const bd = world.bounds;
+  if (bd) { p.x = clamp(p.x, bd.minX + 0.3, bd.maxX - 0.3); p.z = clamp(p.z, bd.minZ + 0.3, bd.maxZ - 0.3); }
+  return Math.abs(p.x - ox) + Math.abs(p.z - oz) > 1e-6;
+}
+
 export class Fighter {
   constructor(opts) {
     this.id = opts.id || ('f' + (++_uid));
@@ -344,6 +390,18 @@ export class Fighter {
     this.updateAura();
   }
 
+  // 正前方（±60°）dist 米内有没有别的活人：突进到贴身时减速用
+  bodyAhead(dist) {
+    const list = this.ctx.fighters ? this.ctx.fighters() : [];
+    const fx = Math.sin(this.ry), fz = Math.cos(this.ry);
+    for (const o of list) {
+      if (o === this || !o.alive || Math.abs(o.pos.y - this.pos.y) > 1.5) continue;
+      const dx = o.pos.x - this.pos.x, dz = o.pos.z - this.pos.z, d = Math.hypot(dx, dz);
+      if (d < dist && (d < 1e-3 || dx * fx + dz * fz > d * 0.5)) return true;
+    }
+    return false;
+  }
+
   locomote(dt, maxSpeed, accel, keepFacing = false) {
     const im = this.intent.move;
     const tx = im.x * maxSpeed, tz = im.z * maxSpeed;
@@ -374,11 +432,8 @@ export class Fighter {
       if (t >= l.t0 && t <= l.t1) {
         lunging = true;
         let s = l.speed;
-        // 接近目标时减速，避免穿过
-        if (this.lockTarget && this.lockTarget.alive) {
-          const d = Math.hypot(this.lockTarget.pos.x - this.pos.x, this.lockTarget.pos.z - this.pos.z);
-          if (d < 1.1 && !mv.qiCost) s *= 0.15;
-        }
+        // 正前方贴身有人（不只是锁定目标）时减速，不硬挤进对方身体
+        if (!mv.qiCost && this.bodyAhead(PUSH_R * 2 + 0.2)) s *= 0.15;
         const f = this.forward(_v4);
         this.vel.x = f.x * s; this.vel.z = f.z * s;
       }
@@ -430,36 +485,14 @@ export class Fighter {
   physics(dt, world) {
     if (!world) return;
     const p = this.pos;
-    p.x += this.vel.x * dt; p.z += this.vel.z * dt;
-    // 碰撞体推出
-    const cols = world.colliders || [];
-    const y0 = p.y + 0.25, y1 = p.y + 1.7;
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = 0; i < cols.length; i++) {
-        const b = cols[i];
-        if (b.max.y <= y0 || b.min.y >= y1) continue;
-        if (p.x < b.min.x - BODY_R || p.x > b.max.x + BODY_R || p.z < b.min.z - BODY_R || p.z > b.max.z + BODY_R) continue;
-        const cx = clamp(p.x, b.min.x, b.max.x), cz = clamp(p.z, b.min.z, b.max.z);
-        let dx = p.x - cx, dz = p.z - cz;
-        const d2 = dx * dx + dz * dz;
-        if (d2 > 1e-8) {
-          if (d2 >= BODY_R * BODY_R) continue;
-          const d = Math.sqrt(d2), push = BODY_R - d;
-          p.x += dx / d * push; p.z += dz / d * push;
-          // 去掉朝墙速度分量
-          const nx = dx / d, nz = dz / d, vn = this.vel.x * nx + this.vel.z * nz;
-          if (vn < 0) { this.vel.x -= vn * nx; this.vel.z -= vn * nz; }
-        } else {
-          // 在盒子内部：沿最短轴推出
-          const l = p.x - b.min.x, r = b.max.x - p.x, n = p.z - b.min.z, f = b.max.z - p.z;
-          const m = Math.min(l, r, n, f);
-          if (m === l) p.x = b.min.x - BODY_R; else if (m === r) p.x = b.max.x + BODY_R;
-          else if (m === n) p.z = b.min.z - BODY_R; else p.z = b.max.z + BODY_R;
-        }
-      }
+    this._world = world;
+    // 分小步移动（每步不超过 0.15 米），每步都推出碰撞体：低帧率下的击飞、突进也不会一步跨过薄墙和栏杆
+    const n = Math.min(12, Math.max(1, Math.ceil(Math.hypot(this.vel.x, this.vel.z) * dt / 0.15)));
+    for (let s = 0; s < n; s++) {
+      const fx = p.x, fz = p.z;
+      p.x += this.vel.x * dt / n; p.z += this.vel.z * dt / n;
+      resolveWorld(p, this.vel, world, fx, fz);
     }
-    const bd = world.bounds;
-    if (bd) { p.x = clamp(p.x, bd.minX + 0.3, bd.maxX - 0.3); p.z = clamp(p.z, bd.minZ + 0.3, bd.maxZ - 0.3); }
     // 竖直
     const g = world.groundAt ? world.groundAt(p.x, p.z, p.y) : 0;
     if (this.grounded) {
@@ -645,6 +678,7 @@ export class Fighter {
     this.char.setOpacity && this.char.setOpacity(1);
     this.buf = {}; this.fromPose = null; this.animKey = '';
     this.snaps.length = 0;
+    this._sx = this.pos.x; this._sz = this.pos.z; // 复活是瞬移：从新位置算起，不沿用上一条命的位置
   }
 
   setVictory() { if (this.alive) { this.move = null; this.endTrails(); this.setState('victory'); } }
@@ -823,25 +857,58 @@ export class Fighter {
   }
 }
 
-// 两两推开
+// 两两推开，不让身体互相穿过：
+//  · 迭代 3 轮，几个人挤在一起时也能推干净；
+//  · 每轮推完把人推出墙和摆设；被墙顶住的一方不再让位，由另一方退开；
+//  · 法线默认取当前相对方向；一帧内已经跨过对方（高速击飞、低帧率突进）时取上一帧的方向，推回原来那一侧；
+//  · 推开时去掉相向的速度，下一帧不会又挤进去。anchored（木人桩等）不动；联机时只推本机模拟的角色。
 export function separateFighters(list) {
-  for (let i = 0; i < list.length; i++) {
-    const a = list[i];
-    if (!a.alive) continue;
-    for (let j = i + 1; j < list.length; j++) {
-      const b = list[j];
-      if (!b.alive) continue;
-      const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z;
-      if (Math.abs(b.pos.y - a.pos.y) > 1.5) continue;
-      const d2 = dx * dx + dz * dz, R = PUSH_R * 2;
-      if (d2 >= R * R) continue;
-      const d = Math.sqrt(d2) || 0.001, push = (R - d) * 0.5;
-      const nx = d2 > 1e-6 ? dx / d : 1, nz = d2 > 1e-6 ? dz / d : 0;
-      const wa = a.local ? (b.local ? 1 : 2) : 0, wb = b.local ? (a.local ? 1 : 2) : 0;
-      a.pos.x -= nx * push * wa; a.pos.z -= nz * push * wa;
-      b.pos.x += nx * push * wb; b.pos.z += nz * push * wb;
+  const R = PUSH_R * 2, pinned = new Set();
+  for (let it = 0; it < 3; it++) {
+    let moved = false;
+    for (const f of list) { f._bx = f.pos.x; f._bz = f.pos.z; }
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (!a.alive) continue;
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (!b.alive || Math.abs(b.pos.y - a.pos.y) > 1.5) continue;
+        const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d2 = dx * dx + dz * dz;
+        const known = a._sx != null && b._sx != null;
+        const px = known ? b._sx - a._sx : 0, pz = known ? b._sz - a._sz : 0, pl = Math.hypot(px, pz);
+        if (d2 >= R * R) {
+          // 扫掠：这一帧相对位移从上一帧的 p 走到现在的 d，中途贴近到 R 以内并换了边，也算撞上
+          // （高速对冲一帧错开超过 R 的情况）；相对位移超过 4 米视为瞬移，不算
+          if (!known) continue;
+          const ex = dx - px, ez = dz - pz, ee = ex * ex + ez * ez;
+          if (ee < 1e-8 || ee > 16 || dx * px + dz * pz >= 0) continue;
+          const t = clamp(-(px * ex + pz * ez) / ee, 0, 1), cx = px + ex * t, cz = pz + ez * t;
+          if (cx * cx + cz * cz >= R * R) continue;
+        }
+        let ma = a.local && !a.anchored ? 1 : 0, mb = b.local && !b.anchored ? 1 : 0;
+        if (ma && mb && pinned.has(a) !== pinned.has(b)) { if (pinned.has(a)) ma = 0; else mb = 0; }
+        if (!ma && !mb) continue;
+        const d = Math.sqrt(d2);
+        let nx = 1, nz = 0;
+        if (pl > 0.05 && (d < 0.02 || dx * px + dz * pz < 0)) { nx = px / pl; nz = pz / pl; }
+        else if (d > 1e-6) { nx = dx / d; nz = dz / d; }
+        const push = R - (dx * nx + dz * nz);
+        if (!(push > 0)) continue;
+        const wa = ma / (ma + mb), wb = mb / (ma + mb);
+        a.pos.x -= nx * push * wa; a.pos.z -= nz * push * wa;
+        b.pos.x += nx * push * wb; b.pos.z += nz * push * wb;
+        if (ma) { const v = a.vel.x * nx + a.vel.z * nz; if (v > 0) { a.vel.x -= v * nx; a.vel.z -= v * nz; } }
+        if (mb) { const v = b.vel.x * nx + b.vel.z * nz; if (v < 0) { b.vel.x -= v * nx; b.vel.z -= v * nz; } }
+        moved = true;
+      }
+    }
+    if (!moved) break;
+    for (const f of list) {
+      if (!f.alive || !f.local || f.anchored || !f._world || (f.pos.x === f._bx && f.pos.z === f._bz)) continue;
+      if (resolveWorld(f.pos, null, f._world, f._bx, f._bz)) pinned.add(f);
     }
   }
+  for (const f of list) { f._sx = f.pos.x; f._sz = f.pos.z; }
 }
 
 // ---------- 地上武器 ----------
