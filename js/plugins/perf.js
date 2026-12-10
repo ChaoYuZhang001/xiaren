@@ -131,10 +131,17 @@ export default function perf(api) {
   }
 
   // ================================================================ 自适应分辨率
-  // 与 main.js applyQuality 相同的像素比
+  // 与 main.js applyQuality 相同的像素比，再按显存预算封顶：绘制缓冲越大，后处理的多重采样渲染目标越大。
+  // 高分屏、4K 屏不封顶时光帧缓冲就要几百 MB 显存，玩久了容易把浏览器的显卡进程撑崩。
+  const PX_BUDGET = [1.0e6, 2.2e6, 3.7e6];        // 低 / 中 / 高 画质的绘制缓冲像素上限
+  const PX_BUDGET_TOUCH = [0.6e6, 1.1e6, 1.6e6];  // 手机、平板
+  const touch = (() => { try { return matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } })();
   const qualityRatio = () => {
     const q = settings.quality, d = dpr();
-    return q === 0 ? Math.min(d, 1) * 0.75 : q === 1 ? Math.min(d, 1.5) : Math.min(d, 2);
+    const base = q === 0 ? Math.min(d, 1) * 0.75 : q === 1 ? Math.min(d, 1.5) : Math.min(d, 2);
+    const budget = (touch ? PX_BUDGET_TOUCH : PX_BUDGET)[q] || PX_BUDGET[1];
+    const cap = Math.floor(Math.sqrt(budget / Math.max(1, innerWidth * innerHeight)) * 1000) / 1000;
+    return Math.max(0.5, Math.min(base, cap));
   };
   const floorRatio = () => { const t = qualityRatio(); return Math.min(t, Math.max(0.5, t * 0.6)); };
 
@@ -170,15 +177,40 @@ export default function perf(api) {
   function resetCounters(warm) { ad.lowN = 0; ad.highN = 0; ad.check = null; ad.warm = Math.max(ad.warm, warm || 0); resetWindow(); }
 
   // main.js 的 applyQuality（换地图、改画质时）会把像素比重置为画质设定值：发现后重新接管
+  // 窗口尺寸变了显存上限也跟着变；初值 -1 让第一帧就按上限校正一次
+  let vpW = -1, vpH = -1;
   function syncExternal() {
     const qChanged = settings.quality !== ad.q;
     const pr = renderer.getPixelRatio();
-    if (!qChanged && Math.abs(pr - ad.applied) < 1e-4) return;
+    const vpChanged = innerWidth !== vpW || innerHeight !== vpH;
+    if (!qChanged && !vpChanged && Math.abs(pr - ad.applied) < 1e-4) return;
+    vpW = innerWidth; vpH = innerHeight;
     ad.target = qualityRatio(); ad.ceil = ad.target; ad.applied = pr;
     if (qChanged) { ad.q = settings.quality; ad.learned = null; ad.floorLock = 0; save(); }
     resetCounters(1);
-    if (ad.learned && ad.learned < pr - 1e-3) setRatio(Math.max(floorRatio(), ad.learned), false);
+    if (ad.learned && ad.learned < pr - 1e-3) setRatio(Math.max(floorRatio(), Math.min(ad.learned, ad.target)), false);
+    else if (pr > ad.target + 1e-3) setRatio(ad.target, false);
   }
+
+  // 显卡上下文丢失（显存不足、驱动重置、手机切后台）：three.js 会等浏览器恢复；3 秒还没恢复就提示重新载入
+  let lostTimer = 0, lostEl = null;
+  function showLost() {
+    if (!lostEl) {
+      lostEl = document.createElement('div');
+      lostEl.id = 'pfLost';
+      lostEl.style.cssText = 'position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;background:rgba(10,8,6,.86);color:#f3e7cc;font:16px/1.9 "PingFang SC","Microsoft YaHei",sans-serif;text-align:center';
+      lostEl.innerHTML = '<div>画面渲染中断了（显卡内存不足或驱动重置）<br>'
+        + '<button type="button" style="margin-top:14px;padding:8px 26px;font:inherit;color:#2a1a08;background:#d8b25a;border:1px solid #f3d98e;border-radius:3px;cursor:pointer">重新载入</button></div>';
+      lostEl.querySelector('button').addEventListener('click', () => location.reload());
+      document.body.appendChild(lostEl);
+    }
+    lostEl.style.display = 'flex';
+  }
+  try {
+    const cv = renderer.domElement;
+    cv.addEventListener('webglcontextlost', () => { clearTimeout(lostTimer); lostTimer = setTimeout(showLost, 3000); });
+    cv.addEventListener('webglcontextrestored', () => { clearTimeout(lostTimer); if (lostEl) lostEl.style.display = 'none'; });
+  } catch (e) { /* ignore */ }
 
   function onWindow(fps) {
     ad.w++; ad.prevFps = ad.lastFps; ad.lastFps = fps;

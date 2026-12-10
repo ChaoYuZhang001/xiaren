@@ -293,7 +293,7 @@ export default function (api) {
     const list = taps.filter(x => x.t <= ref + 0.06);
     for (const c of ORDER) {
       if (c.btn !== btn) continue;
-      for (const key of ['f', 'c']) for (const seq of c.seqs) if (seqMatch(list, seq, key, ref)) return c;
+      for (const key of ['f', 'c']) for (const seq of c.seqs) if (seqMatch(list, seq, key, ref)) return { c, key };
     }
     return null;
   }
@@ -462,12 +462,18 @@ export default function (api) {
         else return;
         const ref = lp && lp.btn === btn ? lp.t : t;
         if (lp) lp.used = true;
-        const c = findCmd(btn, ref);
-        const mv = c && set[c.id];
+        const found = findCmd(btn, ref);
+        const mv = found && set[found.c.id];
         if (!mv) return;
         taps.length = 0;
         if (mv.qiCost && f.qi < mv.qiCost) { api.hud.hint('气不足：' + mv.name + ' 需 ' + mv.qiCost + ' 点气', 1.4); return; }
-        return { id: c.id, move: mv };
+        // 按「后」「左」「右」时角色会转身走开，指令技要朝搓招时的「前」出手：
+        // 按角色朝向认出的指令朝第一下方向键时的朝向，按键位认出的指令朝镜头前方。
+        // 同时清掉这一帧的移动输入，否则出招朝向和锁定会跟着还按住的方向键（主循环下一帧会重写）。
+        if (found.key === 'f') f.ry = chainYaw;
+        else { api.rig.forward(_fw); f.ry = Math.atan2(_fw.x, _fw.z); }
+        if (f.intent && f.intent.move) f.intent.move.set(0, 0, 0);
+        return { id: found.c.id, move: mv };
       } catch (e) { console.warn('[commands] resolve', e); }
     },
     moveStart(f, mv) {

@@ -294,7 +294,10 @@ export default function (api) {
   // 每帧对一次尺寸：窗口缩放、perf 插件动态改像素比、画质切换都能跟上
   function syncSize(p, q) {
     api.renderer.getDrawingBufferSize(_sz);
-    const w = Math.max(2, _sz.x | 0), h = Math.max(2, _sz.y | 0), bs = q >= 2 ? 1 : 0.5, smp = q >= 2 ? 4 : 2;
+    // 4 倍采样的半浮点目标每像素约 48 字节：大屏只用 2 倍，省下的显存比画质差别重要。
+    // 按窗口尺寸判断而不是当前分辨率，免得自适应分辨率上下浮动时采样数来回切、反复重建渲染目标
+    const big = innerWidth * innerHeight * Math.pow(Math.min(window.devicePixelRatio || 1, 2), 2) > 2.3e6;
+    const w = Math.max(2, _sz.x | 0), h = Math.max(2, _sz.y | 0), bs = q >= 2 ? 1 : 0.5, smp = q >= 2 && !big ? 4 : 2;
     if (p.rt.samples !== smp) { p.rt.samples = smp; p.rt.dispose(); }
     if (w !== p.w || h !== p.h || bs !== p.bs) {
       p.rt.setSize(w, h); p.rt2.setSize(w, h);

@@ -313,7 +313,11 @@ export function createCharacter(opts = {}) {
   let currentWeapon = null;
   const wMats = [mats.steel, mats.wood, mats.gold, mats.tassel, mats.grip];
   function clearWeapon() {
-    for (const p of weaponParts) p.parent && p.parent.remove(p);
+    for (const p of weaponParts) {
+      p.parent && p.parent.remove(p);
+      // 旧兵器的几何体每把都是新建的（描边插件还会在下面挂描边网格），不释放的话每换一次兵器漏 7–8 个，久了占满显存
+      p.traverse(o => { if (o.geometry && !geoCacheHas(o.geometry)) o.geometry.dispose(); });
+    }
     weaponParts = []; weaponSegs = [];
   }
   function setWeapon(id) {

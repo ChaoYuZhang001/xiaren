@@ -25,6 +25,12 @@ const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vect
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const nowS = () => performance.now() / 1000;
+const _warned = new Set();
+function warnOnce(kind, f) {
+  if (_warned.has(kind)) return;
+  _warned.add(kind);
+  console.warn('[fighter] 已自动修复异常状态 ' + kind, { name: f.name, state: f.state, move: f.moveId, anim: f.animKey });
+}
 
 function weaponInfo(w) { return (M.WEAPONS && M.WEAPONS[w]) || { id: w, name: w, speed: 1, reach: 1.4, dmgMul: 1, color: 0xffffff }; }
 export function weaponName(w) { return weaponInfo(w).name || w; }
@@ -633,6 +639,8 @@ export class Fighter {
     this.alive = true; this.hp = this.maxHp; this.qi = 0;
     this.pos.copy(pos); this.vel.set(0, 0, 0); this.vy = 0; this.grounded = true;
     this.ry = ry; this.setState('idle'); this.move = null;
+    this.moveId = null; this.lockTarget = null; this.queued = null; this.t = 0; // 清掉上一条命的招式，避免联机同步发出旧招式
+    this.endTrails();
     this.spawnProt = 1.5; this.opacity = 1; this.deadT = 0;
     this.char.setOpacity && this.char.setOpacity(1);
     this.buf = {}; this.fromPose = null; this.animKey = '';
@@ -702,7 +710,11 @@ export class Fighter {
     } else this.fromPose = null;
     this.lastPose = pose;
     try { this.char.applyPose(pose); } catch (e) { /* 姿势数据异常时忽略 */ }
+    // 自愈：朝向变成 NaN 或活着却还是半透明，模型都会看不见、只剩血条和名字
+    if (!Number.isFinite(this.ry)) { this.ry = 0; warnOnce('ry', this); }
     this.root.rotation.y = this.ry;
+    const robe = this.alive && this.char.materials && this.char.materials.robe;
+    if (robe && robe.opacity < 0.999 && this.char.setOpacity) { this.char.setOpacity(1); this.opacity = 1; warnOnce('fade', this); }
     let fl = this.flash;
     if (this.spawnProt > 0) fl = Math.max(fl, (Math.sin(this.spawnProt * 30) * 0.5 + 0.5) * 0.35);
     this.char.setFlash && this.char.setFlash(fl);
