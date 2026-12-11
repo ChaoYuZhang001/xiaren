@@ -1,5 +1,7 @@
 // HUD：血条 / 气槽 / 敌人头顶血条 / 连击 / 招式名 / 击杀信息 / 计分板 / 中央提示 / 计时。
 import * as THREE from 'three';
+import { WEAPONS } from './moves.js';
+const wName = id => (WEAPONS[id] && WEAPONS[id].name) || id || '';
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const _p = new THREE.Vector3();
@@ -7,7 +9,7 @@ const _p = new THREE.Vector3();
 export function createHUD(root) {
   root.innerHTML = `
     <div class="hud-player">
-      <div class="hud-name"><span id="hudName"></span><span id="hudWeapon" class="hud-weapon"></span></div>
+      <div class="hud-name"><span id="hudName"></span><span class="hud-slots" id="hudSlots"></span></div>
       <div class="bar hp"><i class="trail"></i><i class="fill"></i><span class="num"></span></div>
       <div class="bar qi"><i class="fill"></i></div>
       <div class="qi-ready">绝招就绪 <b>[Q]</b></div>
@@ -26,7 +28,7 @@ export function createHUD(root) {
   `;
   const $ = s => root.querySelector(s);
   const el = {
-    name: $('#hudName'), weapon: $('#hudWeapon'),
+    name: $('#hudName'), slots: $('#hudSlots'),
     hpFill: $('.bar.hp .fill'), hpTrail: $('.bar.hp .trail'), hpNum: $('.bar.hp .num'),
     qiFill: $('.bar.qi .fill'), qiBar: $('.bar.qi'), qiReady: $('.qi-ready'),
     timer: $('.hud-timer'), score: $('.hud-score'), feed: $('.hud-feed'),
@@ -85,10 +87,36 @@ export function createHUD(root) {
     return b;
   }
 
+  // 双武器槽（B2）：两格小标签，当前槽高亮，空槽显示 "—"。
+  // 只改文本和 class，不重建 DOM——每帧都跑，重建会掉帧。
+  let slotKey = '';
+  function updateSlots(p) {
+    const slots = p.slots || [p.weapon, null];
+    const key = slots.map(s => s || '').join('|') + '#' + p.slot;
+    if (key === slotKey) return;
+    slotKey = key;
+    if (!el.slots) return;
+    if (!el.slots.children.length) {
+      for (let i = 0; i < 2; i++) {
+        const d = document.createElement('i');
+        d.className = 'hud-slot';
+        el.slots.appendChild(d);
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      const d = el.slots.children[i];
+      const id = slots[i];
+      const info = id ? wName(id) : '';
+      d.textContent = id ? info : '—';
+      d.classList.toggle('on', i === p.slot && !!id);
+      d.classList.toggle('empty', !id);
+    }
+    el.slots.classList.toggle('single', !slots[1]);
+  }
+
   const hud = {
     root,
-    show(v) { root.style.display = v ? '' : 'none'; },
-    reset() {
+    show(v) { root.style.display = v ? '' : 'none'; },    reset() {
       el.feed.innerHTML = ''; el.center.className = 'hud-center'; el.center.innerHTML = '';
       el.combo.classList.remove('on'); comboShown = 0;
       trailHp = lastHp = 1;
@@ -115,8 +143,7 @@ export function createHUD(root) {
         const full = qi >= 1;
         if (full !== lastQiFull) { el.qiBar.classList.toggle('full', full); el.qiReady.classList.toggle('on', full); lastQiFull = full; }
         if (el.name.textContent !== player.name) el.name.textContent = player.name;
-        const wn = player.weaponInfo && player.weaponInfo.name || '';
-        if (el.weapon.textContent !== wn) el.weapon.textContent = wn;
+        updateSlots(player);
         // 连击
         if (player.combo >= 2) {
           if (player.combo !== comboShown) {

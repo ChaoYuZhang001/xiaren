@@ -6,6 +6,7 @@ const KEYMAP = {
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
   KeyJ: 'light', KeyK: 'heavy', Space: 'jump', ShiftLeft: 'dodge', ShiftRight: 'dodge',
   KeyF: 'block', KeyL: 'block', KeyQ: 'special', KeyE: 'pickup', Tab: 'score', Escape: 'pause',
+  KeyG: 'swap', KeyH: 'drop',
 };
 
 export function createInput(canvas) {
@@ -97,6 +98,8 @@ export function createInput(canvas) {
     if (edge(7) || (cur[4] && cur[5] && (edge(4) || edge(5)))) press('special');
     if (edge(5) && !cur[4]) press('block');
     if (edge(6)) press('pickup');
+    // LB 单独按：切换主/副兵器。LB+RB 是绝招，所以这里要排除同时按着 RB 的情况
+    if (edge(4) && !cur[5]) press('swap');
     if (edge(9)) press('pause');
     if (edge(8)) press('score');
     padHeld.clear();

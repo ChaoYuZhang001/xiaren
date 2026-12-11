@@ -16,6 +16,9 @@ const WALL_JUMP_OUT = 6.5;     // 蹬墙的水平弹开速度
 const WALL_JUMP_UP = JUMP_V * 1.05;
 const WALL_STICK = 0.16;       // 贴墙窗口：每帧贴到墙就续期，离开墙 0.16s 后失效
 const TOUCH = BODY_R + 0.1;    // 贴墙容差：身体表面离墙这么近就算贴着
+// 双武器（B2）
+const SWAP_CD = 0.25;          // 切武器冷却，期间不能出招（防止"切武器取消后摇"变成无敌）
+const SWAP_ANIM_MIN = 0.5;     // 两次重建武器模型的最短间隔，给 GC 留点余地
 
 export const ROBES = [
   { name: '青衫', primary: 0x2f5d62, secondary: 0xd9cfb4 },
@@ -174,7 +177,10 @@ export class Fighter {
     this.id = opts.id || ('f' + (++_uid));
     this.name = opts.name || '无名';
     this.team = opts.team || this.id;
-    this.weapon = opts.weapon || 'sword';
+    // 双槽（B2）：主槽必备，副槽可为空。this.weapon 是只读视图，指向当前槽。
+    this.slots = [opts.weapon || 'sword', opts.weapon2 || null];
+    this.slot = 0;
+    this.swapCd = 0;
     this.colors = Object.assign({ primary: 0x2f5d62, secondary: 0xd9cfb4 }, opts.colors || {});
     this.local = opts.local !== false;
     this.isPlayer = !!opts.isPlayer;
@@ -225,6 +231,9 @@ export class Fighter {
   peek(a) { return this.buf[a] > 0; }
 
   get weaponInfo() { return weaponInfo(this.weapon); }
+  // 双槽（B2）：对外只暴露"当前手上的武器"。写 this.weapon 的旧代码极少，都改成走 setWeapon。
+  get weapon() { return this.slots[this.slot] || 'fists'; }
+  set weapon(w) { this.slots[this.slot] = w; }
   forward(out = new THREE.Vector3()) { return out.set(Math.sin(this.ry), 0, Math.cos(this.ry)); }
   isAttacking() { return this.state === 'attack' && !!this.move; }
   // 是否处于出招前摇（给 AI 判断防御）
@@ -252,11 +261,62 @@ export class Fighter {
   sfx(name, opts) { this.ctx.sfx && this.ctx.sfx(name, this.pos, opts); }
 
   setWeapon(w) {
-    if (!w || w === this.weapon && this._wset) return;
-    this.weapon = w; this._wset = true;
+    if (!w || (w === this.weapon && this._wset)) return;
+    this.slots[this.slot] = w;
+    this._wset = true;
     try { this.char.setWeapon(w); } catch (e) { console.warn('setWeapon', e); }
     this.root.traverse(o => { if (o.isMesh) o.castShadow = true; });
     this.endTrails();
+  }
+
+  // 切槽（B2）：另一槽有武器才生效；出招/受击/倒地中不能切，免得用来取消后摇。
+  swapSlot() {
+    const other = this.slot === 0 ? 1 : 0;
+    if (!this.slots[other]) return false;
+    if (this.swapCd > 0) return false;
+    if (!['idle', 'move', 'land', 'block', 'jump', 'fall'].includes(this.state)) return false;
+    this.slot = other;
+    this.swapCd = SWAP_CD;
+    this.move = null; this.queued = null; this.endTrails();
+    try { this.char.setWeapon(this.slots[other]); } catch (e) { console.warn('setWeapon', e); }
+    this.root.traverse(o => { if (o.isMesh) o.castShadow = true; });
+    this.sfx('pickup', { vol: 0.5, pitch: 1.3 });
+    return true;
+  }
+
+  // 丢当前槽的武器，返回丢出来的武器 id（null = 没东西可丢）。
+  // 主槽不能丢成"空槽"：有副槽就先把副武器提上来，没有就退化成空手（拳）。
+  dropSlot() {
+    if (!['idle', 'move', 'land'].includes(this.state)) return null;
+    const w = this.slots[this.slot];
+    if (!w) return null;
+    if (this.slot === 0 && !this.slots[1]) {
+      this.slots[0] = 'fists';
+      this.slot = 0;
+    } else if (this.slot === 0) {
+      this.slots[0] = this.slots[1]; this.slots[1] = null; this.slot = 0;
+    } else {
+      this.slots[1] = null; this.slot = 0;
+    }
+    this.swapCd = SWAP_CD;
+    this.move = null; this.queued = null; this.endTrails();
+    try { this.char.setWeapon(this.weapon); } catch (e) { console.warn('setWeapon', e); }
+    this.root.traverse(o => { if (o.isMesh) o.castShadow = true; });
+    return w;
+  }
+
+  // 捡到武器：优先填空的副槽（主槽永远有东西：拳也算），两槽都满就换下当前槽，
+  // 返回被换下来的武器 id（没有换下任何东西则 null），由调用方负责掉到地上。
+  gainWeapon(w) {
+    if (!w) return null;
+    if (!this.slots[1]) { this.slots[1] = w; return null; }
+    const old = this.slots[this.slot];
+    if (old === w) return null;
+    this.slots[this.slot] = w;
+    try { this.char.setWeapon(w); } catch (e) { console.warn('setWeapon', e); }
+    this.root.traverse(o => { if (o.isMesh) o.castShadow = true; });
+    this.endTrails();
+    return old;
   }
 
   // ---------- 出招 ----------
@@ -373,6 +433,7 @@ export class Fighter {
   }
 
   tryStartAttack() {
+    if (this.swapCd > 0) return false;   // 切武器冷却期间不能出招
     const recentDodge = this.sinceDodge < 0.25 || (this.state === 'dodge' && this.st > 0.12);
     if (this.peek('special') && this.qi >= 100 && getMove(this.weapon, 'special')) { this.take('special'); return this.startMove('special'); }
     if (this.peek('light')) { this.take('light'); return this.startMove(recentDodge && getMove(this.weapon, 'dashAtk') ? 'dashAtk' : 'light1'); }
@@ -386,6 +447,7 @@ export class Fighter {
     for (const k in this.buf) { this.buf[k] -= dt; if (this.buf[k] <= 0) delete this.buf[k]; }
     this.blockPressAge += dt; this.sinceDodge += dt;
     if (this.wallSlide > 0) this.wallSlide -= dt;
+    if (this.swapCd > 0) this.swapCd -= dt;
     if (this.spawnProt > 0) this.spawnProt -= dt;
     if (this.comboT > 0) { this.comboT -= dt; if (this.comboT <= 0) this.combo = 0; }
     if (this.hitChainT > 0) { this.hitChainT -= dt; if (this.hitChainT <= 0) this.hitChain = 0; }
@@ -407,6 +469,8 @@ export class Fighter {
         if (!this.grounded && !(this.coyote > 0 && this.peek('jump'))) { this.setState('fall'); break; }
         if (this.take('dodge')) { this.startDodge(); break; }
         if (this.take('jump')) { this.doJump(); break; }
+        if (this.take('swap') && this.swapSlot()) break;
+        if (this.take('drop')) { const dw = this.dropSlot(); if (dw && this.ctx.onDrop) this.ctx.onDrop(this, dw); break; }
         if (this.tryStartAttack()) break;
         if (this.intent.block) { this.setState('block'); break; }
         if (this.take('pickup') && this.ctx.tryPickup && this.ctx.tryPickup(this)) { this.setState('pickup'); break; }
@@ -424,6 +488,7 @@ export class Fighter {
           if (!this.airAtkUsed && getMove(this.weapon, 'airAtk')) { this.take('light'); this.take('heavy'); this.startMove('airAtk'); break; }
         }
         if (this.peek('special') && this.qi >= 100) { this.take('special'); if (this.startMove('special')) break; }
+        if (this.take('swap') && this.swapSlot()) break;
         // 轻功：先判蹬墙（优先级最高——贴着墙按跳，玩家要的是弹开，不是原地再二段）
         if (this.take('jump')) {
           if (this.wallSlide > 0 && this.wallTry(world)) break;
@@ -950,6 +1015,8 @@ export class Fighter {
       id: this.id, p: [r(this.pos.x), r(this.pos.y), r(this.pos.z)], ry: r(this.ry),
       s: this.state, m: this.moveId || null, mt: r(this.t), st: r(this.st),
       hp: Math.round(this.hp * 10) / 10, qi: Math.round(this.qi), w: this.weapon,
+      // 双槽（B2）：w 仍然是"当前手上的"，老客户端照旧能读；slots/slot 给新客户端还原完整状态
+      sl: this.slots.map(s => s || null), sn: this.slot,
       inv: this.isInvulnerable() ? 1 : 0, al: this.alive ? 1 : 0, hs: this.heavyStun ? 1 : 0, sd: r(this.stunDur || 0),
       bh: this.blockHitT > 0 ? 1 : 0,
       k: this.kills, d: this.deaths, dd: Math.round(this.dmgDealt), mc: this.maxCombo,
@@ -994,6 +1061,14 @@ export class Fighter {
       if (mv !== this.move) { this.move = mv; this.moveId = s.m; }
       this.t = sameMove ? sa.mt + (sb.mt - sa.mt) * k : s.mt;
     } else { this.move = null; this.moveId = null; }
+    if (Array.isArray(s.sl) && s.sl.length === 2) {
+      const n0 = s.sl[0] || 'fists', n1 = s.sl[1] || null;
+      const nSlot = s.sn === 1 && n1 ? 1 : 0;
+      // 槽位变了要让下面那句 setWeapon 真的重建武器模型。
+      // 因为 this.weapon 是 getter，上面赋值完它已经等于 s.w 了，光靠"值不同"判断会漏掉重建。
+      if (n0 !== this.slots[0] || n1 !== this.slots[1] || nSlot !== this.slot) this._wset = false;
+      this.slots[0] = n0; this.slots[1] = n1; this.slot = nSlot;
+    }
     if (s.w !== this.weapon) this.setWeapon(s.w);
     this.hp = s.hp; this.qi = s.qi; this.remoteInv = !!s.inv;
     this.dmgDealt = s.dd || 0; this.maxCombo = s.mc || 0;

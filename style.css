@@ -155,7 +155,10 @@ table.res td:first-child, table.res th:first-child { text-align: left; }
 .hud-vignette { position: absolute; inset: 0; background: radial-gradient(ellipse at center, transparent 55%, rgba(120,0,0,.65)); opacity: 0; transition: opacity .3s; }
 .hud-player { position: absolute; left: 28px; top: 24px; width: 340px; }
 .hud-name { font-family: var(--brush); font-size: 22px; color: var(--paper); text-shadow: 0 2px 4px #000; margin-bottom: 6px; display: flex; align-items: baseline; gap: 10px; }
-.hud-weapon { font-size: 14px; color: var(--gold2); border: 1px solid rgba(216,178,90,.5); padding: 0 8px; border-radius: 2px; background: rgba(0,0,0,.4); }
+.hud-slots { display: flex; gap: 6px; }
+.hud-slot { font-style: normal; font-size: 13px; line-height: 20px; font-family: var(--ui, sans-serif); color: rgba(216,178,90,.55); border: 1px solid rgba(216,178,90,.3); padding: 0 8px; border-radius: 2px; background: rgba(0,0,0,.4); transition: color .16s, border-color .16s, box-shadow .16s; }
+.hud-slot.on { color: #ffe9b0; border-color: rgba(232,196,110,.9); box-shadow: 0 0 8px rgba(216,178,90,.35), inset 0 0 10px rgba(216,178,90,.12); }
+.hud-slot.empty { opacity: .45; }
 .bar { position: relative; height: 16px; background: rgba(10,8,6,.75); border: 1px solid rgba(216,178,90,.55); box-shadow: 0 2px 6px rgba(0,0,0,.5); overflow: hidden; clip-path: polygon(0 0, 100% 0, 97% 100%, 0 100%); }
 .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; transform-origin: left center; }
 .bar.hp .fill { background: linear-gradient(180deg, #d9473a, #8e1c15 70%, #6c120d); }

@@ -173,9 +173,11 @@ const ctx = {
     if (!got) return false;
     const at = new THREE.Vector3(it.pos.x, it.pos.y + 1.2, it.pos.z);
     if (got.kind === 'weapon') {
-      f.setWeapon(got.weapon);
+      // 双槽（B2）：优先填空的副槽；两槽都满就换下当前槽，旧武器掉回地上，能再捡回来
+      const old = f.gainWeapon(got.weapon);
+      if (old) dropWeaponAt(f, old, at);
       fx.burst(new THREE.Vector3(it.pos.x, it.pos.y + 1, it.pos.z), 0xffd38a);
-      if (f === G.player) hud.hint('获得兵器：' + wInfo(got.weapon).name, 2);
+      if (f === G.player) hud.hint('获得兵器：' + wInfo(got.weapon).name + (old ? '（换下 ' + wInfo(old).name + '）' : ''), 2);
     } else {
       // 血包/毒包不进受击管线：那条路会被盾挡、被弹反返气、被复活无敌吞掉，还会把人强行转 180°
       const d = got.amount || (got.toxic ? 15 : 30);
@@ -197,7 +199,27 @@ const ctx = {
   onQiFull(f) {
     if (f === G.player) { audio.play('qiFull', { vol: 0.8 }); hud.hint('气已满 · 按 Q 施展绝招', 2.2); }
   },
+  // 主动丢弃武器（H 键）：掉在脚边，走 dynamic 拾取物，30 秒没人捡就消失。
+  // 地上的东西是纯本地表现（和 A1 打碎坛子掉落一致，两端各自不同步）；
+  // "手上现在拿什么"由快照里的 slots/slot 同步，对方看得到换手。
+  onDrop(f, w) {
+    dropWeaponAt(f, w, new THREE.Vector3(f.pos.x, f.pos.y + 1.0, f.pos.z));
+    if (f === G.player) hud.hint('丢下 ' + wInfo(w).name, 1.4);
+  },
 };
+
+// 把一把武器丢到场上（脚边向外轻抛）。动态拾取物不进 pickState，纯本地表现。
+function dropWeaponAt(f, w, at) {
+  const pk = G.pickups;
+  if (!pk || !pk.spawnAt) return;
+  const fx0 = Math.sin(f.ry), fz0 = Math.cos(f.ry);
+  const pos = new THREE.Vector3(f.pos.x + fx0 * 0.6, f.pos.y + 0.9, f.pos.z + fz0 * 0.6);
+  const it = pk.spawnAt('weapon', pos, { weapon: w });
+  it.vx = fx0 * 1.6; it.vz = fz0 * 1.6; it.vy = 2.4;
+  it.grounded = false;
+  fx.burst(new THREE.Vector3(pos.x, pos.y, pos.z), 0xffd38a);
+  ctx.sfx('pickup', f.pos, { pitch: 0.9 });
+}
 
 function byId(id) { return G.fighters.find(f => f.id === id) || null; }
 function ownedLocally(f) { return f && f.local; }

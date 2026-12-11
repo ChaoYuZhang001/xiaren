@@ -240,7 +240,8 @@ export class AIController {
         if (health) {
           if (it.toxic && f.hp < 45) continue;            // 残血别把自己毒死
           if (!it.toxic && f.hp > f.maxHp - 8) continue;  // 快满了不值得跑一趟
-        } else if (it.weapon === f.weapon) continue;
+        } else if (f.slots && f.slots.includes(it.weapon)) continue;   // 双槽里已经有了就不用跑一趟
+        else if (!f.slots && it.weapon === f.weapon) continue;
         const d = Math.hypot(it.pos.x - f.pos.x, it.pos.z - f.pos.z);
         if (d > 18) continue;
         if (world && Math.abs((world.groundAt ? world.groundAt(it.pos.x, it.pos.z, f.pos.y + 1) : 0) - f.pos.y) > 1.6) continue;
