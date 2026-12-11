@@ -228,7 +228,10 @@ function applyHitResult(att, vic, info, r) {
   if (r.type === 'hit') {
     fx.spark(pos, dv, heavy ? 0xffd9a0 : 0xfff2d8);
     fx.blood(pos, dv, heavy ? 1.4 : 0.8);
-    fx.text(pos.clone().setY(pos.y + 0.6), String(Math.max(1, Math.round(r.dmg))), info.special ? 0xffcc55 : heavy ? 0xffb070 : 0xffffff);
+    // 连段递减生效时飘字转灰，让玩家看得见"这一下变轻了"（第 1 段仍是正常色）
+    const chained = !info.special && !info.guardBreak && (vic.hitChain || 0) >= 2;
+    fx.text(pos.clone().setY(pos.y + 0.6), String(Math.max(1, Math.round(r.dmg))),
+      chained ? 0xc8c0b4 : info.special ? 0xffcc55 : heavy ? 0xffb070 : 0xffffff);
     ctx.sfx(heavy || info.special ? 'hitHeavy' : 'hit', vic.pos, { pitch: 0.9 + Math.random() * 0.2 });
     if (info.special) fx.burst(pos, 0xffd27a);
     if (involved) rig.shake(info.special ? 0.35 : heavy ? 0.22 : 0.1, heavy ? 0.25 : 0.14);

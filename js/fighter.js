@@ -157,6 +157,9 @@ export class Fighter {
     this.spawnProt = 0; this.blockPressAge = 9; this.sinceDodge = 9; this.blockHitT = 0;
     this.airAtkUsed = false; this.flash = 0; this.opacity = 1; this.deadT = 0;
     this.kills = 0; this.deaths = 0; this.dmgDealt = 0; this.combo = 0; this.comboT = 0; this.maxCombo = 0;
+    // 连段受击计数（受击方自己的，和上面的 combo 不是一回事）：
+    // 1.5 秒没再挨打就归零，用来做连击伤害递减
+    this.hitChain = 0; this.hitChainT = 0;
     this.lastAttacker = null; this.lastAttackerT = 0;
     // 动画
     this.idleT = Math.random() * 3; this.runT = 0; this.speed = 0;
@@ -295,6 +298,7 @@ export class Fighter {
     this.blockPressAge += dt; this.sinceDodge += dt;
     if (this.spawnProt > 0) this.spawnProt -= dt;
     if (this.comboT > 0) { this.comboT -= dt; if (this.comboT <= 0) this.combo = 0; }
+    if (this.hitChainT > 0) { this.hitChainT -= dt; if (this.hitChainT <= 0) this.hitChain = 0; }
     if (this.blockHitT > 0) this.blockHitT -= dt;
     this.flash = Math.max(0, this.flash - dt * 6);
     if (this.hitStop > 0) {
@@ -612,6 +616,15 @@ export class Fighter {
     if (attacker) { this.lastAttacker = attacker; this.lastAttackerT = nowS(); }
     let dmg = info.dmg || 0;
     const pushS = Math.min(16, (info.push != null ? info.push : 1) * 4.5);
+    // 连击伤害递减：挨打的是自己，chain 记在自己身上，所以联机下受害端算、天然一致。
+    // 第 1 段 100%，之后每段 -12%，最低 35%。破防/绝招不递减（绝招是 100 气换的），
+    // 弹反走上面的提前 return，根本不会递增。
+    // 注意：这是"这一下会掉多少血"的预演，真正递增放在确认造成伤害之后。
+    const chainScale = (info.special || info.guardBreak)
+      ? 1
+      : Math.max(0.35, 1 - (this.hitChain || 0) * 0.12);
+    if (chainScale < 1) dmg = Math.round(dmg * chainScale * 10) / 10;
+    const bumpChain = () => { this.hitChain = (this.hitChain || 0) + 1; this.hitChainT = 1.5; };
     if (this.state === 'block' && facingAtt && !info.special) {
       if (this.blockPressAge <= PARRY_WIN && !info.guardBreak) {
         this.qi = Math.min(100, this.qi + 6);
@@ -620,6 +633,7 @@ export class Fighter {
       }
       if (info.guardBreak || info.knock === 'heavy' || info.knock === 'launch' || info.knock === 'down') {
         dmg *= 0.4;
+        bumpChain();
         this.hp -= dmg; this.qi = Math.min(100, this.qi + 3);
         this.stunDur = 0.8; this.setState('guardBroken');
         this.vel.x = dir.x * pushS * 0.6; this.vel.z = dir.z * pushS * 0.6;
@@ -630,6 +644,7 @@ export class Fighter {
         return { type: 'guardBreak', dmg };
       }
       dmg *= 0.2;
+      bumpChain();
       this.hp -= dmg; this.qi = Math.min(100, this.qi + 3);
       this.blockHitT = 0.25;
       this.vel.x = dir.x * pushS * 0.4; this.vel.z = dir.z * pushS * 0.4;
@@ -639,6 +654,7 @@ export class Fighter {
     }
     // 正常受击
     this._hitN = ((this._hitN || 0) + 1) % 8;
+    bumpChain();
     this.hp -= dmg;
     this.qi = Math.min(100, this.qi + 5);
     this.flash = 1;
