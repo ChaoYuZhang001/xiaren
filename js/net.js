@@ -7,10 +7,14 @@
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ID_PREFIX = 'xiaren-';
 const MAX_PLAYERS = 6;
-const JOIN_TIMEOUT = 12000;
-const OPEN_TIMEOUT = 12000;
+const JOIN_TIMEOUT = 25000;
+const OPEN_TIMEOUT = 15000;
 const PING_INTERVAL = 2000;
 const DEAD_AFTER = 10000;
+// 数据通道已开但 hello 丢包时，重发间隔；房主不在线或连接提前断开时的重连次数与间隔
+const HELLO_RETRY = 1000;
+const CONNECT_TRIES = 3;
+const RETRY_DELAY = 1200;
 
 const PEER_OPTIONS = {
   debug: 0,
@@ -18,11 +22,25 @@ const PEER_OPTIONS = {
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
-      // PeerJS 默认提供的公共 TURN（对称 NAT 下的兜底）
+      // 国内网络常拦谷歌 STUN，补几家能用的
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.miwifi.com:3478' },
+      { urls: 'stun:stun.qq.com:3478' },
+      // PeerJS 默认提供的公共 TURN（对称 NAT 下的兜底；这两台主机现已不可达，留着无害）
       {
         urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
         username: 'peerjs',
         credential: 'peerjsp',
+      },
+      // 公共 TURN：UDP 3478 / 80 被拦时走 443 的 TCP
+      {
+        urls: [
+          'turn:openrelay.metered.ca:80',
+          'turn:openrelay.metered.ca:443',
+          'turn:openrelay.metered.ca:443?transport=tcp',
+        ],
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
       },
     ],
     sdpSemantics: 'unified-plan',
@@ -273,6 +291,11 @@ export function createNet() {
             }
             emit('join', id, pname);
           }
+        } else if (msg.type === 'hello' && accepted && conns.get(id) && conns.get(id).conn === conn) {
+          // welcome 丢包时加入方会反复发 hello：只补发 welcome，不再广播 join
+          const roster = [{ id: net.myId, name: myName }];
+          for (const [pid, info] of net.peers) roster.push({ id: pid, name: info.name });
+          safeSend(conn, { _net: 1, type: 'welcome', id, hostId: net.myId, room: net.roomCode, peers: roster });
         }
         // ping 只用于刷新 lastRecv
         return;
@@ -328,11 +351,19 @@ export function createNet() {
       const p = new Peer(PEER_OPTIONS);
       peer = p;
       const targetId = ID_PREFIX + c.toLowerCase();
+      let conn = null;
+      let tries = 0;
+      let helloTimer = 0;
+      let retryTimer = 0;
+
+      const stopHello = () => { if (helloTimer) clearInterval(helloTimer); helloTimer = 0; };
 
       const fail = (err) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearTimeout(retryTimer);
+        stopHello();
         if (hostConn) { try { hostConn.close(); } catch (e) { /* ignore */ } }
         hostConn = null;
         destroyPeer();
@@ -343,27 +374,54 @@ export function createNet() {
         fail(makeError('timeout', '找不到房间（连接超时），请确认房间码或稍后重试'));
       }, JOIN_TIMEOUT);
 
-      p.on('open', () => {
-        if (peer !== p || settled) return;
-        attachReconnect(p);
-        let conn;
-        try {
-          conn = p.connect(targetId, { reliable: true, serialization: 'json', metadata: { name: myName } });
-        } catch (e) {
-          fail(makeError('webrtc', ERROR_TEXT.webrtc));
+      const started = performance.now();
+
+      // 数据通道已开，但 hello 可能丢在半开的通道上：每秒重发，直到 welcome 回来
+      const greet = () => {
+        if (settled || !conn) return;
+        hostLastRecv = performance.now();
+        safeSend(conn, { _net: 1, type: 'hello', name: myName });
+      };
+
+      // 房主不在线、或数据通道在握手前断开：换一条连接再试，时限到了才算失败
+      const retry = (why) => {
+        if (settled || peer !== p) return;
+        stopHello();
+        const old = conn;
+        conn = null;
+        hostConn = null;
+        if (old) { try { old.close(); } catch (e) { /* ignore */ } }
+        if (tries >= CONNECT_TRIES || performance.now() - started > JOIN_TIMEOUT - 2000) {
+          fail(why);
           return;
         }
-        if (!conn) { fail(makeError('webrtc', ERROR_TEXT.webrtc)); return; }
-        hostConn = conn;
+        console.warn('[net] join retry', tries, why && why.message);
+        retryTimer = setTimeout(dial, RETRY_DELAY);
+      };
 
-        conn.on('open', () => {
-          if (settled && !net.myId) return;
-          hostLastRecv = performance.now();
-          safeSend(conn, { _net: 1, type: 'hello', name: myName });
+      const dial = () => {
+        if (settled || peer !== p) return;
+        tries++;
+        let next;
+        try {
+          next = p.connect(targetId, { reliable: true, serialization: 'json', metadata: { name: myName } });
+        } catch (e) {
+          retry(makeError('webrtc', ERROR_TEXT.webrtc));
+          return;
+        }
+        if (!next) { retry(makeError('webrtc', ERROR_TEXT.webrtc)); return; }
+        conn = next;
+        hostConn = next;
+
+        next.on('open', () => {
+          if (settled || conn !== next) return;
+          greet();
+          stopHello();
+          helloTimer = setInterval(greet, HELLO_RETRY);
         });
 
-        conn.on('data', (msg) => {
-          if (closed || !msg || typeof msg !== 'object') return;
+        next.on('data', (msg) => {
+          if (closed || conn !== next || !msg || typeof msg !== 'object') return;
           hostLastRecv = performance.now();
           if (msg._net) {
             switch (msg.type) {
@@ -371,6 +429,8 @@ export function createNet() {
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
+                clearTimeout(retryTimer);
+                stopHello();
                 net.isHost = false;
                 net.myId = msg.id || p.id;
                 net.roomCode = c;
@@ -410,30 +470,44 @@ export function createNet() {
           emit('message', msg, fromId);
         });
 
-        conn.on('close', () => {
-          if (!settled) { fail(makeError('closed', '与房间的连接被关闭')); return; }
+        next.on('close', () => {
+          if (conn !== next) return;
+          if (!settled) { retry(makeError('closed', '与房间的连接被关闭')); return; }
           hostGone();
         });
-        conn.on('error', (e) => {
+        next.on('error', (e) => {
           console.warn('[net] host conn error', e);
-          if (!settled) { fail(makeError('webrtc', ERROR_TEXT.webrtc)); return; }
+          if (conn !== next) return;
+          if (!settled) { retry(makeError('webrtc', ERROR_TEXT.webrtc)); return; }
           hostGone();
         });
-        const pc = conn.peerConnection;
+        const pc = next.peerConnection;
         if (pc) {
           pc.addEventListener('iceconnectionstatechange', () => {
+            if (conn !== next) return;
             const st = pc.iceConnectionState;
             if (st === 'failed') {
-              if (!settled) fail(makeError('webrtc', ERROR_TEXT.webrtc));
+              if (!settled) retry(makeError('webrtc', ERROR_TEXT.webrtc));
               else hostGone();
             }
           });
         }
+      };
+
+      p.on('open', () => {
+        if (peer !== p || settled) return;
+        attachReconnect(p);
+        dial();
       });
 
       p.on('error', (err) => {
         if (peer !== p) return;
-        if (!settled) { fail(friendly(err)); return; }
+        if (!settled) {
+          // 房主还没连上信令服务器时 peer-unavailable 是暂时的，重试而不是立刻失败
+          if (err && err.type === 'peer-unavailable' && tries < CONNECT_TRIES) { retry(friendly(err)); return; }
+          fail(friendly(err));
+          return;
+        }
         // 已入房：信令类错误不影响数据通道
         if (err && ['network', 'socket-error', 'socket-closed', 'server-error', 'disconnected', 'peer-unavailable'].includes(err.type)) {
           console.warn('[net] signaling error', err.type);

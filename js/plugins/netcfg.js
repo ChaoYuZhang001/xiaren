@@ -288,7 +288,7 @@ export default function netcfg(api) {
     if (!s) return;
     const t = loadTurn();
     s.classList.remove('nc-warn');
-    s.textContent = t ? '已配置自定义中继：' + hostOf(t.urls[0]) : '中继：默认（公共 STUN + PeerJS 中继）';
+    s.textContent = t ? '已配置自定义中继：' + hostOf(t.urls[0]) : '中继：默认（公共 STUN + openrelay 中继）';
   }
   function onNetErr() {
     const err = document.getElementById('netErr'), btn = document.getElementById('btnNetCfg'), s = document.getElementById('ncState');
@@ -335,7 +335,7 @@ export default function netcfg(api) {
     ov.id = 'ncOverlay';
     ov.innerHTML = '<div class="panel" role="dialog" aria-label="联机网络设置"><h2>联机网络设置</h2>'
       + '<p class="note">公司网络、校园网或手机热点下连不上好友时，可以填一个 TURN 中继服务器（自建 coturn 或云服务商提供的都行），多个地址用逗号分隔。'
-      + '留空则使用公共 STUN 和 PeerJS 自带的中继。设置只保存在这台设备的浏览器里。</p>'
+      + '留空则使用公共 STUN 和内置的 openrelay 中继。设置只保存在这台设备的浏览器里。</p>'
       + '<div class="row"><label for="ncUrl">TURN 地址</label><input id="ncUrl" placeholder="turn:example.com:3478" autocomplete="off" spellcheck="false"></div>'
       + '<div class="row"><label for="ncUser">用户名</label><input id="ncUser" autocomplete="off" spellcheck="false"></div>'
       + '<div class="row"><label for="ncPass">密码</label><input id="ncPass" type="password" autocomplete="new-password"></div>'
@@ -361,7 +361,7 @@ export default function netcfg(api) {
     try {
       if (!v.urls.length) {
         localStorage.removeItem(KEY);
-        setRes([['ok', '已清除自定义 TURN，联机将使用默认的公共 STUN 和 PeerJS 中继。']]);
+        setRes([['ok', '已清除自定义 TURN，联机将使用默认的公共 STUN 和内置中继。']]);
       } else {
         const bad = checkEntry(v);
         if (bad) { setRes([['bad', bad]]); return; }
@@ -401,7 +401,7 @@ export default function netcfg(api) {
     if (st.overlay !== ov) return;
     const lines = [];
     if (r.err) lines.push(['bad', '测试出错：' + r.err]);
-    if (r.relay) lines.push(['ok', '已获得中继（TURN 正常）' + (userTurn ? '' : '，来自 PeerJS 公共中继')]);
+    if (r.relay) lines.push(['ok', '已获得中继（TURN 正常）' + (userTurn ? '' : '，来自内置公共中继')]);
     if (r.srflx) lines.push(['ok', '可直连（STUN 正常）']);
     if (!r.relay && !r.srflx && !r.err) lines.push(['bad', '仅本地网络，跨网络可能连不上']);
     if (testedTurn && !r.relay) lines.push(['warn', userTurn ? '没有拿到中继地址：' + turnErr(r.errors) : '公共中继暂时不可用，遇到严格的网络可能连不上，建议配置自己的 TURN。']);
