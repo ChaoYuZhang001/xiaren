@@ -40,7 +40,11 @@ const OL_PROJECT = [
 
 const GRADE = {
   name: 'XrLookGrade',
-  uniforms: { tDiffuse: { value: null }, uVig: { value: 0.26 }, uWarm: { value: 1.0 }, uAspect: { value: 1.0 } },
+  uniforms: {
+    tDiffuse: { value: null }, uVig: { value: 0.26 }, uWarm: { value: 1.0 }, uAspect: { value: 1.0 },
+    uRes: { value: new THREE.Vector2( 1, 1 ) },
+    uImpact: { value: 0 }, uImpactDir: { value: new THREE.Vector2( 1, 0 ) },
+  },
   vertexShader: 'varying vec2 vUv;\nvoid main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }',
   fragmentShader: [
     '// XR_LOOK_POST',
@@ -48,18 +52,48 @@ const GRADE = {
     'uniform float uVig;',
     'uniform float uWarm;',
     'uniform float uAspect;',
+    'uniform vec2 uRes;',
+    'uniform float uImpact;',
+    'uniform vec2 uImpactDir;',
     'varying vec2 vUv;',
     'void main() {',
+    '  vec2 d = ( vUv - 0.5 ) * vec2( uAspect, 1.0 );',
+    '  float r = length( d ) / ( 0.5 * length( vec2( uAspect, 1.0 ) ) );',
     '  vec4 c = texture2D( tDiffuse, vUv );',
     '  vec3 col = c.rgb;',
+    // 冲击：只在有量时多采样，uImpact 为 0 时整段跳过
+    '  if ( uImpact > 0.001 ) {',
+    '    vec2 toC = vUv - 0.5;',
+    '    float cd = length( toC );',
+    '    vec2 rad = cd > 1e-5 ? toC / cd : vec2( 1.0, 0.0 );',
+    // 方向去掉径向分量，只留切向：方向由 JS 给，屏幕上看得出左右翻转
+    '    vec2 idr = uImpactDir - dot( uImpactDir, rad ) * rad;',
+    '    float il = length( idr );',
+    '    if ( il > 1e-4 ) idr = idr / il;',
+    '    vec2 px = vec2( 1.0 ) / uRes;',
+    // 合成后的偏移量约 2–6 像素：中心小、越靠边越大
+    '    float amt = uImpact * ( 2.7 + 5.4 * clamp( r, 0.0, 1.0 ) );',
+    // 主径向 + 少量切向：切向那点就是左右翻转能被看出来的地方
+    '    vec2 ax = ( rad * 0.65 + idr * 0.35 ) * amt * px;',
+    // 轻微径向模糊：朝中心多采三次，权重和仍为 1
+    '    vec2 mv = -rad * ( amt * 1.0 ) * px;',
+    '    vec3 base = c.rgb * 0.4;',
+    '    base += texture2D( tDiffuse, vUv + mv * 0.33 ).rgb * 0.2;',
+    '    base += texture2D( tDiffuse, vUv + mv * 0.66 ).rgb * 0.2;',
+    '    base += texture2D( tDiffuse, vUv + mv ).rgb * 0.2;',
+    // 色差只换 R/B 通道，亮度基本不丢；强度随 uImpact 增长
+    '    float ch = clamp( uImpact * 1.1, 0.0, 1.0 );',
+    '    base.r = mix( base.r, texture2D( tDiffuse, vUv + ax ).r, ch );',
+    '    base.b = mix( base.b, texture2D( tDiffuse, vUv - ax ).b, ch );',
+    '    col = mix( col, base, clamp( uImpact * 0.8, 0.0, 0.8 ) );',
+    '  }',
     '  float l = dot( col, vec3( 0.2126, 0.7152, 0.0722 ) );',
     '  float hi = smoothstep( 0.04, 0.9, l );',
     '  vec3 tint = mix( vec3( 0.97, 0.99, 1.03 ), vec3( 1.05, 1.0, 0.9 ), hi );',
     '  col *= mix( vec3( 1.0 ), tint, uWarm );',
     '  col = max( mix( vec3( l ), col, 1.0 + 0.08 * uWarm ), 0.0 );',
-    '  vec2 d = ( vUv - 0.5 ) * vec2( uAspect, 1.0 );',
-    '  float r = length( d ) / ( 0.5 * length( vec2( uAspect, 1.0 ) ) );',
-    '  col *= 1.0 - uVig * smoothstep( 0.45, 1.05, r );',
+    // 暗角脉冲：冲击时边缘再多压一层，不压成全黑
+    '  col *= 1.0 - min( uVig * smoothstep( 0.45, 1.05, r ) + uImpact * 0.55 * smoothstep( 0.1, 1.0, r ), 0.9 );',
     '  gl_FragColor = vec4( col, c.a );',
     '}',
   ].join('\n'),
@@ -70,6 +104,7 @@ export default function (api) {
     olOff: false, toonOff: false, postOff: false,
     loading: false, warm: false, warming: false,
     scanT: 0, ovT: 0, overlay: [], warned: {},
+    imp: 0, impT: 0, impDur: 0.15, impAmp: 0, impDirX: 1, impDirY: 0,
   };
   const post = { mods: null, p: null };
   const warn = (k, e) => { if (S.warned[k]) return; S.warned[k] = 1; console.warn('[look] ' + k, e); };
@@ -265,14 +300,15 @@ export default function (api) {
   }
 
   // ---------------------------------------------------------------- 后处理
+  // 后处理模块按需异步加载；整句写在一行，自检脚本的 import 正则才不会啃掉半个表达式
+  const MOD_BLOOM = 'three/addons/postprocessing/UnrealBloomPass.js';
+  const MOD_PASS = 'three/addons/postprocessing/ShaderPass.js';
+  const MOD_OUT = 'three/addons/postprocessing/OutputPass.js';
   function loadPost() {
     if (S.loading || S.postOff) return;
     S.loading = true;
-    Promise.all([
-      import('three/addons/postprocessing/UnrealBloomPass.js'),
-      import('three/addons/postprocessing/ShaderPass.js'),
-      import('three/addons/postprocessing/OutputPass.js'),
-    ]).then(([a, b, c]) => {
+    const p1 = import(MOD_BLOOM), p2 = import(MOD_PASS), p3 = import(MOD_OUT);
+    Promise.all([p1, p2, p3]).then(([a, b, c]) => {
       if (!a.UnrealBloomPass || !b.ShaderPass || !c.OutputPass) throw new Error('missing exports');
       post.mods = { UnrealBloomPass: a.UnrealBloomPass, ShaderPass: b.ShaderPass, OutputPass: c.OutputPass };
     }).catch(e => { S.postOff = true; warn('postprocessing unavailable', e); });
@@ -303,6 +339,8 @@ export default function (api) {
       p.rt.setSize(w, h); p.rt2.setSize(w, h);
       p.bloom.setSize(Math.max(4, Math.round(w * bs)), Math.max(4, Math.round(h * bs)));
       p.w = w; p.h = h; p.bs = bs;
+      // 冲击的色差按像素算，尺寸变了要跟着更新
+      p.grade.uniforms.uRes.value.set(w, h);
     }
     p.grade.uniforms.uAspect.value = w / h;
   }
@@ -374,6 +412,93 @@ export default function (api) {
     return true;
   }
 
+  // ---------------------------------------------------------------- 屏幕冲击
+  // 后处理只有中/高画质才有，这一层 DOM 是底座：低画质也能感到重击。
+  // z-index 9：高于 canvas（无 z-index），低于 #hud（10），HUD 和飘字都不会被压住。
+  const IMPACT_STYLE = [
+    '#xrImpact{position:fixed;inset:0;pointer-events:none;z-index:9;opacity:0;will-change:opacity;',
+    'background:radial-gradient(ellipse at center,rgba(255,246,228,.10) 0%,rgba(255,236,202,.05) 26%,',
+    'rgba(0,0,0,0) 52%,rgba(12,6,2,.34) 78%,rgba(4,2,1,.62) 100%)}',
+    '#xrImpact.gold{background:radial-gradient(ellipse at center,rgba(255,240,192,.20) 0%,rgba(255,220,140,.10) 26%,',
+    'rgba(0,0,0,0) 54%,rgba(44,28,6,.30) 78%,rgba(20,12,2,.56) 100%)}',
+  ].join('');
+  let impEl = null;
+  function ensureImpactDom() {
+    if (impEl) return impEl;
+    try {
+      if (!document.getElementById('xr-impact-css')) {
+        const st = document.createElement('style');
+        st.id = 'xr-impact-css'; st.textContent = IMPACT_STYLE;
+        (document.head || document.documentElement).appendChild(st);
+      }
+      const d = document.createElement('div');
+      d.id = 'xrImpact';
+      // 插在 #hud 之前：DOM 顺序靠前，同叠层时被 HUD 盖住
+      const hud = document.getElementById('hud');
+      if (hud && hud.parentNode) hud.parentNode.insertBefore(d, hud);
+      else document.body.appendChild(d);
+      impEl = d;
+    } catch (e) { impEl = null; warn('impact dom', e); }
+    return impEl;
+  }
+  const _impV = new THREE.Vector3(), _impQ = new THREE.Quaternion();
+  // amount: 0–1；dirX/dirY: 世界 XZ 的推动方向（dirY 是地面的 Z 轴）；gold: 弹反的暖金配色
+  function impact(amount, dirX, dirY, gold) {
+    try {
+      const a = Math.max(0, Math.min(1, +amount || 0));
+      if (a <= 0) return;
+      let dx = +dirX || 0, dz = +dirY || 0;
+      // 世界方向转到相机切平面：只借相机朝向，不做透视，镜头背后也不翻符号。
+      // 方向算失败只该丢方向，不该连 DOM 脉冲一起丢，所以单独包一层
+      try {
+        const cam = api.camera;
+        if (cam && (dx || dz)) {
+          _impV.set(dx, 0, dz).applyQuaternion(_impQ.copy(cam.quaternion).invert());
+          dx = _impV.x; dz = _impV.y;   // 屏幕右、屏幕上
+        }
+      } catch (e) { dx = 1; dz = 0; }
+      const l = Math.hypot(dx, dz);
+      // 正对镜头看不出来时给个默认横向，免得除零
+      if (l > 1e-3) { S.impDirX = dx / l; S.impDirY = dz / l; }
+      else { S.impDirX = 1; S.impDirY = 0; }
+      // 后处理只记峰值：连打时量不叠加，避免糊成一片
+      if (a > S.imp) S.imp = a;
+      const el = ensureImpactDom();
+      if (!el) return;
+      el.classList.toggle('gold', !!gold);
+      // 120–180ms 的脉冲；重击更长更亮
+      const amp = 0.10 + 0.55 * a;
+      const k = S.impT > 0 && S.impDur > 0 ? S.impT / S.impDur : 0;
+      const cur = S.impAmp * Math.pow(k, 0.8);   // 连打时不许亮度往上跳，只允许更强的命中接管
+      S.impDur = 0.12 + 0.06 * a;
+      S.impAmp = Math.max(amp, cur);
+      S.impT = S.impDur;
+      el.style.opacity = S.impAmp.toFixed(3);
+    } catch (e) { warn('impact', e); }
+  }
+  // 每帧：后处理量指数衰减，DOM 脉冲按剩余时间收线
+  function tickImpact(dt) {
+    if (S.imp > 0) {
+      S.imp *= Math.exp(-dt * 9);
+      if (S.imp < 0.004) S.imp = 0;   // 收敛到 0，之后的帧不做无用功
+    }
+    const gu = post.p && post.p.grade && post.p.grade.uniforms;
+    if (gu) {
+      gu.uImpact.value = S.imp;
+      if (S.imp > 0) gu.uImpactDir.value.set(S.impDirX, S.impDirY);
+    }
+    if (S.impT > 0) {
+      S.impT -= dt;
+      if (S.impT <= 0) {
+        S.impT = 0;
+        if (impEl) { impEl.style.opacity = '0'; impEl.classList.remove('gold'); }
+      } else if (impEl) {
+        const k = S.impT / S.impDur;      // 1 → 0
+        impEl.style.opacity = (S.impAmp * Math.pow(k, 0.8)).toFixed(3);
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- 着色器出错 → 关掉对应功能
   try {
     const dbg = api.renderer.debug;
@@ -395,13 +520,52 @@ export default function (api) {
   } catch (e) { /* ignore */ }
 
   try { loadPost(); } catch (e) { warn('load', e); }
-  api.look = { state: S, post, dress, disablePost() { S.postOff = true; } };
+  api.look = {
+    state: S, post, dress, impact,
+    disablePost() { S.postOff = true; },
+  };
+
+  // 命中强度：弹反和破防是特殊反馈，其余按轻重分档
+  function hitAmp(att, vic, info, r) {
+    const p = api.G && api.G.player;
+    const involved = !!p && (att === p || vic === p);
+    if (r.type === 'parry') return involved ? { a: 0.5, gold: true } : null;
+    if (r.type === 'guardBreak') return involved ? { a: 0.6, gold: false } : null;
+    if (r.type !== 'hit') return null;
+    if (!involved) return null;
+    if (info.special) return { a: 1.0, gold: false };
+    if (info.knock && info.knock !== 'light') return { a: 0.7, gold: false };
+    return { a: 0.28, gold: false };
+  }
+  // 命中方向：用攻击的世界 XZ 方向，玩家挨打时反过来，屏幕像是从受击侧被推了一下
+  function hitDir(att, vic, info) {
+    try {
+      const d = info.dir || { x: 0, z: 1 };
+      const s = vic === (api.G && api.G.player) ? -1 : 1;
+      return [d.x * s, d.z * s];
+    } catch (e) { return [1, 0]; }
+  }
 
   return {
     worldChanged() { S.scanT = 0; S.ovT = 0; S.warm = false; },
-    matchStart() { S.scanT = 0; },
+    matchStart() { S.scanT = 0; S.imp = 0; S.impT = 0; S.impAmp = 0;
+      if (impEl) { impEl.style.opacity = '0'; impEl.classList.remove('gold'); } },
+
+    hit(att, vic, info, r) {
+      try {
+        if (!r || !vic) return;
+        const G = api.G;
+        if (!G || !G.running || G.mode === 'attract') return;
+        const h = hitAmp(att, vic, info || {}, r);
+        if (!h) return;
+        const d = hitDir(att, vic, info || {});
+        impact(h.a, d[0], d[1], h.gold);
+      } catch (e) { warn('hit impact', e); }
+    },
+
     render(realDt) {
       const dt = realDt || 0;
+      try { tickImpact(dt); } catch (e) { warn('impact tick', e); }
       try { syncFighters(dt); } catch (e) { warn('outline sync', e); }
       const q = quality();
       const keep = () => { try { api.camera.layers.enable(OVERLAY); } catch (e) { /* ignore */ } return undefined; };

@@ -20,8 +20,8 @@ const DEAD_AFTER = 10000;
 const HELLO_RETRY = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_DELAY = 1200;
-// WebRTC 打不通多久后改用中继
-const RELAY_AFTER = 6000;
+// WebRTC 与中继并行时，中继晚启动几毫秒，让直连先抢到
+const RELAY_AFTER = 900;
 
 const PEER_OPTIONS = {
   debug: 0,
@@ -33,12 +33,6 @@ const PEER_OPTIONS = {
       { urls: 'stun:stun.cloudflare.com:3478' },
       { urls: 'stun:stun.miwifi.com:3478' },
       { urls: 'stun:stun.qq.com:3478' },
-      // PeerJS 默认提供的公共 TURN（对称 NAT 下的兜底；这两台主机现已不可达，留着无害）
-      {
-        urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
-        username: 'peerjs',
-        credential: 'peerjsp',
-      },
       // 公共 TURN：UDP 3478 / 80 被拦时走 443 的 TCP
       {
         urls: [
@@ -548,7 +542,8 @@ export function createNet() {
         attach(next, 'webrtc');
       };
 
-      // 中继通道：WebRTC 直连迟迟打不通（对称 NAT、单位/校园网）时兜底
+      // 中继通道和 WebRTC 并行：谁先握手成功就用谁。
+      // 早先要等 6 秒，直连不通的用户白白多等 6 秒；并行只多开一条 WebSocket，代价很小。
       const startRelay = () => {
         if (settled || peer !== p || relayClient) return;
         try {
@@ -561,9 +556,10 @@ export function createNet() {
         attach(relayClient, 'relay');
       };
 
+      // 留一小段：房主多半已经开了中继（host() 里和 WebRTC 一起开），先让直连抢几毫秒
       relayTimer = setTimeout(() => {
         relayTimer = 0;
-        if (!settled) startRelay();
+        startRelay();
       }, RELAY_AFTER);
 
       p.on('open', () => {

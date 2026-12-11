@@ -388,6 +388,8 @@ export class Fighter {
     if (this.state === 'attack' && this.move) this.checkHits();
     this.updateTrails();
     this.updateAura();
+    // 跑动足迹：只在本机模拟的角色上留，远端由各自的客户端处理
+    if (this.alive && this.grounded && this.speed > 3 && world) this.footstep(world);
   }
 
   // 正前方（±60°）dist 米内有没有别的活人：突进到贴身时减速用
@@ -400,6 +402,18 @@ export class Fighter {
       if (d < dist && (d < 1e-3 || dx * fx + dz * fz > d * 0.5)) return true;
     }
     return false;
+  }
+
+  // 跑动足迹：每约 0.9 米留一个印，0.18 秒一次封顶，免得小碎步刷爆特效
+  footstep(world) {
+    const fx = this.ctx.fx;
+    if (!fx || !fx.footstep) return;
+    const t = performance.now();
+    if (t - (this._stepT || 0) < 180) return;
+    const dx = this.pos.x - (this._stepX ?? this.pos.x), dz = this.pos.z - (this._stepZ ?? this.pos.z);
+    if (dx * dx + dz * dz < 0.81) return;
+    this._stepT = t; this._stepX = this.pos.x; this._stepZ = this.pos.z;
+    fx.footstep(this.pos, this.ry, world.id);
   }
 
   locomote(dt, maxSpeed, accel, keepFacing = false) {
@@ -511,6 +525,8 @@ export class Fighter {
           this.setState('land'); this.sfx('land', { vol: Math.min(1, impact / 10) });
           if (impact > 6 && this.ctx.fx) this.ctx.fx.dust(p.clone(), 0.5);
         }
+        // 重落地冲击环：impact 是归零前的下落速度，落地后就用不到了，所以在这里判断
+        if (impact > 9 && this.ctx.fx && this.ctx.fx.groundRing) this.ctx.fx.groundRing(p.clone(), 1.6, 0xcfc3a8);
       }
     }
     if (world.killY != null && p.y < world.killY && this.alive) { this.hp = 0; this.die(this.lastAttackerT > nowS() - 6 ? this.lastAttacker : null, 'fall'); }
@@ -608,6 +624,8 @@ export class Fighter {
         this.stunDur = 0.8; this.setState('guardBroken');
         this.vel.x = dir.x * pushS * 0.6; this.vel.z = dir.z * pushS * 0.6;
         this.hitStop = 0.1; this.flash = 0.6;
+        // 破防挨得重，侧倒幅度按重击算；纯表现，不影响任何判定
+        this.char.hit && this.char.hit(dir.x, dir.z, true);
         if (this.hp <= 0) { this.hp = 0; this.die(attacker); return { type: 'guardBreak', dmg, killed: true }; }
         return { type: 'guardBreak', dmg };
       }
@@ -625,6 +643,9 @@ export class Fighter {
     this.qi = Math.min(100, this.qi + 5);
     this.flash = 1;
     this.hitStop = info.knock === 'light' ? 0.065 : 0.11;
+    // 受击侧倒（纯表现）：dir 是攻击者指向受击者的世界方向，转换在 character 里按 root.rotation.y 做。
+    // 必须放在下面 this.ry 掉头之前：用挨打那一刻的身体朝向分正面/侧面/背后，掉头之后再看就全是正面了
+    this.char.hit && this.char.hit(dir.x, dir.z, info.knock !== 'light');
     if (this.hp <= 0) {
       this.hp = 0;
       this.vel.x = dir.x * pushS * 1.3; this.vel.z = dir.z * pushS * 1.3;
@@ -743,6 +764,12 @@ export class Fighter {
       pose = blend(this.fromPose, pose, clamp(this.fadeT / this.fadeDur, 0, 1));
     } else this.fromPose = null;
     this.lastPose = pose;
+    // 披风的风感来自速度与转向：转向速率取这一帧 ry 的变化量（先写进去，applyPose 当帧就能用上）
+    if (this.char.setLocomotion) {
+      const turn = dt > 0.001 ? wrapA(this.ry - (this._pry ?? this.ry)) / dt : 0;
+      this._pry = this.ry;
+      try { this.char.setLocomotion(this.speed, clamp(turn, -6, 6), !this.grounded); } catch (e) { /* ignore */ }
+    }
     try { this.char.applyPose(pose); } catch (e) { /* 姿势数据异常时忽略 */ }
     // 自愈：朝向变成 NaN 或活着却还是半透明，模型都会看不见、只剩血条和名字
     if (!Number.isFinite(this.ry)) { this.ry = 0; warnOnce('ry', this); }
@@ -766,13 +793,16 @@ export class Fighter {
       let segs = [];
       try { segs = this.char.weaponSegments() || []; } catch (e) { /* ignore */ }
       const col = mv.qiCost ? 0xffd27a : (this.weaponInfo.color || 0xdfe8ff);
-      segs.forEach((s, i) => fx.trail(this.id + ':' + i, s.base, s.tip, col));
-      this.trailOn = true;
+      // 最后一参是武器 id：fx 侧据此换刀光形态（拳脚短、枪长）
+      segs.forEach((s, i) => fx.trail(this.id + ':' + i, s.base, s.tip, col, this.weapon));
+      this._trailN = segs.length; this.trailOn = true;
     } else if (this.trailOn) this.endTrails();
   }
   endTrails() {
     if (!this.trailOn || !this.ctx.fx) { this.trailOn = false; return; }
-    this.ctx.fx.endTrail(this.id + ':0'); this.ctx.fx.endTrail(this.id + ':1');
+    // 拳脚有 4 段（双肘 + 双膝），只关 0/1 会留下不散的刀光
+    const n = this._trailN || 2;
+    for (let i = 0; i < n; i++) this.ctx.fx.endTrail(this.id + ':' + i);
     this.trailOn = false;
   }
   updateAura() {

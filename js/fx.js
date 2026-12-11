@@ -33,6 +33,61 @@ function trailTexture() {
   return canvasTexture(c);
 }
 
+// 兵器专属刀光的通用横截面：stops 为 [v, alpha]，v=1 刃尖、v=0 刃根。
+// 都是创建期画一次的静态纹理，运行期只换材质不重画。
+function trailStrip(stops, w = 4, h = 128) {
+  const c = makeCanvas(w, h), g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, h);
+  for (let i = 0; i < stops.length; i++) gr.addColorStop(stops[i][0], `rgba(255,255,255,${stops[i][1]})`);
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  return canvasTexture(c);
+}
+// 剑：极细的一条亮线，离开刃尖很快收暗
+function trailSharpTexture() {
+  return trailStrip([[0, 0], [0.03, 0.35], [0.085, 1], [0.14, 0.85], [0.26, 0.2], [0.5, 0.05], [1, 0]]);
+}
+// 刀：宽厚的暖色带，中段保持亮度，边缘柔和
+function trailBandTexture() {
+  return trailStrip([[0, 0], [0.03, 0.55], [0.1, 0.9], [0.28, 0.85], [0.55, 0.55], [0.8, 0.2], [1, 0]]);
+}
+// 枪：细长拖尾，最亮点紧贴刃尖
+function trailTipTexture() {
+  return trailStrip([[0, 0], [0.02, 0.85], [0.06, 1], [0.12, 0.5], [0.28, 0.18], [0.55, 0.06], [1, 0]]);
+}
+// 双刺：中间断开的两段亮带，挥动时像两道短光
+function trailTwinTexture() {
+  return trailStrip([[0, 0], [0.03, 0.85], [0.09, 0.3], [0.18, 0.04], [0.36, 0.05],
+    [0.42, 0.6], [0.47, 0.9], [0.53, 0.55], [0.62, 0.1], [0.8, 0.02], [1, 0]]);
+}
+// 锤：宽而钝的低亮带，掺颗粒，看起来像抡起的尘
+function trailDustTexture() {
+  const c = makeCanvas(32, 128), g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 128);
+  gr.addColorStop(0.0, 'rgba(255,255,255,0)');
+  gr.addColorStop(0.08, 'rgba(255,255,255,0.22)');
+  gr.addColorStop(0.24, 'rgba(255,255,255,0.36)');
+  gr.addColorStop(0.5, 'rgba(255,255,255,0.3)');
+  gr.addColorStop(0.78, 'rgba(255,255,255,0.16)');
+  gr.addColorStop(1.0, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 32, 128);
+  // 稀疏亮尘：避免锤光像一条干净的光带
+  g.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 26; i++) {
+    const y = rand(8, 120), r = rand(1.5, 5);
+    const rg = g.createRadialGradient(16, y, 0, 16, y, r);
+    rg.addColorStop(0, 'rgba(255,255,255,0.22)');
+    rg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rg;
+    g.beginPath(); g.arc(16, y, r, 0, Math.PI * 2); g.fill();
+  }
+  g.globalCompositeOperation = 'source-over';
+  return canvasTexture(c);
+}
+// 拳：极短的白色弧光，离刃尖稍远就消失
+function trailArcTexture() {
+  return trailStrip([[0, 0], [0.03, 0.7], [0.09, 1], [0.17, 0.6], [0.32, 0.12], [0.55, 0.02], [1, 0]]);
+}
+
 // 发光粒子图集：左半 = 柔光圆，右半 = 星芒
 function glowAtlas() {
   const c = makeCanvas(128, 64), g = c.getContext('2d');
@@ -159,6 +214,63 @@ function bloodDecalTexture() {
   g.globalAlpha = 0.5;
   g.fillStyle = 'rgba(40,0,0,1)';
   g.beginPath(); g.arc(64, 64, 14, 0, Math.PI * 2); g.fill();
+  return canvasTexture(c, true);
+}
+
+// 足迹图集：左半 = 雪地脚印，右半 = 水面涟漪（竖向居中，占 v 的 1/6..5/6）。
+// 两张合成一张，脚印池就能一次画完，不用两种材质两遍绘制。
+function footstepAtlas() {
+  const c = makeCanvas(256, 192), g = c.getContext('2d');
+  // 柔边椭圆：先缩放画布再画径向渐变，省得用 blur 滤镜
+  const soft = (x, y, rx, ry, rgb, a) => {
+    g.save();
+    g.translate(x, y); g.scale(rx, ry);
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    gr.addColorStop(0, `rgba(${rgb},${a})`);
+    gr.addColorStop(0.55, `rgba(${rgb},${a * 0.82})`);
+    gr.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = gr;
+    g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.fill();
+    g.restore();
+  };
+
+  // ---- 左半：靴印。趾尖落在低 v（即 +Z，旋转后朝人物正面） ----
+  // 外圈被挤起的亮雪
+  soft(64, 100, 52, 86, '255,255,255', 0.3);
+  // 前掌、腰、后跟
+  soft(64, 134, 30, 42, '86,108,136', 0.66);
+  soft(64, 96, 19, 22, '86,108,136', 0.5);
+  soft(64, 58, 24, 28, '86,108,136', 0.6);
+  // 脚趾的几个小坑
+  for (let i = 0; i < 4; i++) {
+    soft(44 + i * 13, 166 - Math.abs(i - 1.5) * 5, 6, 8, '70,92,120', 0.55);
+  }
+  // 鞋底横纹，只压在前掌的暗部上
+  g.save();
+  g.beginPath(); g.ellipse(64, 100, 34, 74, 0, 0, Math.PI * 2); g.clip();
+  g.strokeStyle = 'rgba(120,142,166,0.35)';
+  g.lineWidth = 2;
+  for (let i = 0; i < 4; i++) {
+    g.beginPath();
+    g.ellipse(64, 82 + i * 18, 22 - i * 2, 5, 0, Math.PI * 0.05, Math.PI * 0.95);
+    g.stroke();
+  }
+  g.restore();
+
+  // ---- 右半：涟漪。两道细环，外亮内淡 ----
+  const ring = (r0, r1, thick, a) => {
+    const gr = g.createRadialGradient(192, 96, 0, 192, 96, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,0)');
+    gr.addColorStop(Math.max(0, r0 - thick), 'rgba(255,255,255,0)');
+    gr.addColorStop(r0, `rgba(255,255,255,${a})`);
+    gr.addColorStop(r1, 'rgba(255,255,255,0)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr;
+    g.beginPath(); g.arc(192, 96, 64, 0, Math.PI * 2); g.fill();
+  };
+  ring(0.95, 1.0, 0.06, 0.95);
+  ring(0.7, 0.78, 0.04, 0.32);
+
   return canvasTexture(c, true);
 }
 
@@ -289,6 +401,21 @@ void main() {
   #include <fog_fragment>
 }`;
 
+// 足迹：aKind 选图集左半（脚印）或右半（涟漪），其余与血迹贴花一致
+const FSTEP_VS = /* glsl */`
+attribute float aAlpha;
+attribute float aKind;
+varying vec2 vUv;
+varying float vA;
+#include <fog_pars_vertex>
+void main() {
+  vUv = vec2(uv.x * 0.5 + aKind * 0.5, uv.y);
+  vA = aAlpha;
+  vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}`;
+
 // ---------------------------------------------------------------------------
 const TRAIL_SAMPLES = 14;
 const TRAIL_SUB = 4;
@@ -301,6 +428,8 @@ const ADD_CAP = 900;
 const NORM_CAP = 600;
 const STREAK_CAP = 320;
 const DECAL_CAP = 64;
+const FOOT_CAP = 120;      // 同屏足迹上限（脚印/涟漪/尘土共用）
+const GRING_POOL = 4;      // 贴地冲击环
 const RING_POOL = 6;
 const BURST_POOL = 4;
 const TEXT_POOL = 24;
@@ -360,7 +489,8 @@ export function createFX(scene, camera) {
   const texTrail = trailTexture(), texGlow = glowAtlas(), texPuff = puffAtlas();
   const texRing = ringTexture(), texShell = shellTexture(), texAura = auraTexture();
   const texBlood = bloodDecalTexture();
-  texs.push(texTrail, texGlow, texPuff, texRing, texShell, texAura, texBlood);
+  const texSteps = footstepAtlas();
+  texs.push(texTrail, texGlow, texPuff, texRing, texShell, texAura, texBlood, texSteps);
 
   // -------------------------------------------------------------------------
   // 灯光闪烁（少量常驻点光源，强度为 0 时不可见）
@@ -673,6 +803,140 @@ export function createFX(scene, camera) {
   }
 
   // -------------------------------------------------------------------------
+  // 地面足迹（雪地脚印 / 水面涟漪）
+  // 与血迹同样的实例化思路，但单独一池：脚印要淡入、涟漪要每帧改大小
+  // -------------------------------------------------------------------------
+  const FS = (() => {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    const alphaArr = new Float32Array(FOOT_CAP), kindArr = new Float32Array(FOOT_CAP);
+    const aAlpha = new THREE.InstancedBufferAttribute(alphaArr, 1);
+    const aKind = new THREE.InstancedBufferAttribute(kindArr, 1);
+    aAlpha.setUsage(THREE.DynamicDrawUsage); aKind.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aAlpha', aAlpha);
+    geo.setAttribute('aKind', aKind);
+    const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog]);
+    uniforms.map = { value: texSteps };
+    const mat = new THREE.ShaderMaterial({
+      uniforms, vertexShader: FSTEP_VS, fragmentShader: DECAL_FS,
+      transparent: true, depthWrite: false, fog: true,
+      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6,
+    });
+    const mesh = new THREE.InstancedMesh(geo, mat, FOOT_CAP);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 2;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    _m.makeScale(0, 0, 0);
+    for (let i = 0; i < FOOT_CAP; i++) mesh.setMatrixAt(i, _m);
+    mesh.instanceMatrix.needsUpdate = true;
+    root.add(mesh);
+    geos.push(geo); mats.push(mat);
+    return {
+      mesh, alphaArr, kindArr, aAlpha, aKind,
+      life: new Float32Array(FOOT_CAP), max: new Float32Array(FOOT_CAP),
+      size0: new Float32Array(FOOT_CAP), size1: new Float32Array(FOOT_CAP),
+      px: new Float32Array(FOOT_CAP), py: new Float32Array(FOOT_CAP), pz: new Float32Array(FOOT_CAP),
+      rot: new Float32Array(FOOT_CAP), kind: new Uint8Array(FOOT_CAP),
+      next: 0, live: 0, seq: 0,
+    };
+  })();
+  const _stepDustCol = new THREE.Color();
+
+  // 占一个足迹槽位；池满就盖掉最老的，不新建对象
+  function addStep(kind, x, y, z, rot, s0, s1, maxLife) {
+    const i = FS.next;
+    FS.next = (i + 1) % FOOT_CAP;
+    if (FS.life[i] <= 0) FS.live++;
+    FS.life[i] = maxLife; FS.max[i] = maxLife;
+    FS.size0[i] = s0; FS.size1[i] = s1;
+    FS.px[i] = x; FS.py[i] = y; FS.pz[i] = z; FS.rot[i] = rot;
+    FS.kind[i] = kind;
+    _q.setFromAxisAngle(_up, rot);
+    _v.set(x, y, z);
+    // 图集里涟漪只占 128/192 的纵向高度，纵向放大 1.5 倍才是正圆
+    _s.set(s0, 1, kind === 1 ? s0 * 1.5 : s0);
+    _m.compose(_v, _q, _s);
+    FS.mesh.setMatrixAt(i, _m);
+    FS.mesh.instanceMatrix.needsUpdate = true;
+    FS.alphaArr[i] = 0;
+    FS.aAlpha.needsUpdate = true;
+    FS.kindArr[i] = kind;
+    FS.aKind.needsUpdate = true;
+  }
+
+  // 每一步留一个痕：雪地脚印、镇上涟漪、竹林/古刹的轻尘，其余地图不留
+  function footstep(pos, ry, mapId) {
+    if (!pos || mapId === undefined || mapId === null) return;
+    const x = pos.x, z = pos.z, y = pos.y;
+    // 站在桥面/台阶上时地面函数会低很多，那就不贴到地面，直接用脚底
+    const gy = ground(x, y + 0.1, z);
+    if (!Number.isFinite(gy) || gy < -1e6) return;
+    const fy = Math.abs(gy - y) < 0.6 ? gy : y;
+    ry = Number.isFinite(ry) ? ry : 0;
+    if (mapId === 'snow') {
+      // 左右脚交替：横向错开一点，看起来才像走出来的
+      const side = (FS.seq++ & 1) ? 1 : -1;
+      const rx = Math.cos(ry), rz = -Math.sin(ry);
+      const fx = Math.sin(ry), fz = Math.cos(ry);
+      addStep(0,
+        x + rx * side * 0.11 + fx * 0.09, fy + 0.014, z + rz * side * 0.11 + fz * 0.09,
+        ry + rand(-0.12, 0.12), rand(0.3, 0.34), 0, rand(8, 12));
+    } else if (mapId === 'town') {
+      addStep(1, x, fy + 0.012, z, ry, rand(0.24, 0.32), rand(1.9, 2.4), 0.6);
+    } else if (mapId === 'bamboo' || mapId === 'temple') {
+      // 轻尘：只复用粒子池，不占足迹槽
+      const n = 3 + (Math.random() * 3 | 0);
+      const tint = mapId === 'temple' ? 0xc9bca4 : 0xa8a894;
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2, sp = rand(0.4, 1.1);
+        _stepDustCol.setHex(tint).multiplyScalar(rand(0.85, 1.1));
+        const s = rand(0.16, 0.26);
+        emit(NORM, x + Math.cos(a) * 0.12, fy + rand(0.02, 0.1), z + Math.sin(a) * 0.12,
+          Math.cos(a) * sp, rand(0.1, 0.35), Math.sin(a) * sp,
+          _stepDustCol, rand(0.5, 0.85), s, s * rand(1.8, 2.6), rand(0.22, 0.34), -0.05, 2.4, 0, 0.2, 0, fy);
+      }
+    }
+  }
+
+  function updateSteps(dt) {
+    if (FS.live === 0) return;
+    let changed = false;
+    for (let i = 0; i < FOOT_CAP; i++) {
+      if (FS.life[i] <= 0) continue;
+      FS.life[i] -= dt;
+      if (FS.life[i] <= 0) {
+        FS.life[i] = 0; FS.live--; FS.alphaArr[i] = 0;
+        _m.makeScale(0, 0, 0);
+        FS.mesh.setMatrixAt(i, _m);
+        FS.mesh.instanceMatrix.needsUpdate = true;
+        changed = true;
+        continue;
+      }
+      const max = FS.max[i], life = FS.life[i], age = max - life;
+      if (FS.kind[i] === 1) {
+        // 涟漪：0.6 秒里向外扩，同时整环变淡
+        const k = age / max;
+        const e = 1 - (1 - k) * (1 - k);
+        const s = FS.size0[i] + (FS.size1[i] - FS.size0[i]) * e;
+        _q.setFromAxisAngle(_up, FS.rot[i]);
+        _v.set(FS.px[i], FS.py[i], FS.pz[i]);
+        _s.set(s, 1, s * 1.5);
+        _m.compose(_v, _q, _s);
+        FS.mesh.setMatrixAt(i, _m);
+        FS.mesh.instanceMatrix.needsUpdate = true;
+        FS.alphaArr[i] = 0.9 * Math.pow(1 - k, 1.2);
+      } else {
+        // 脚印：快淡入、长时间保持、最后两秒淡出
+        const fin = Math.min(1, age / 0.25);
+        const fout = Math.min(1, life / 2.2);
+        FS.alphaArr[i] = 0.95 * fin * fout;
+      }
+      changed = true;
+    }
+    if (changed) FS.aAlpha.needsUpdate = true;
+  }
+
+  // -------------------------------------------------------------------------
   // 刀光
   // -------------------------------------------------------------------------
   const trailIndex = (() => {
@@ -688,6 +952,51 @@ export function createFX(scene, camera) {
     blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false, fog: false,
   });
   mats.push(trailMat);
+
+  // 未指定 style 时的外观：与旧版逐项一致，保证老调用方看着毫无变化
+  const TRAIL_DEF = {
+    tex: texTrail, mat: trailMat, life: TRAIL_LIFE,
+    inten: 1.15, head: 6, wAmt: 0.55, tw: 0, tintCol: null,
+  };
+
+  // 兵器专属刀光：每种兵器一条横截面纹理 + 一个材质，建好后只换引用。
+  // life 控制残影存在时长，inten/head/wAmt 控制亮度与头部白热范围，tw 是往 tintCol 偏色的量。
+  const trailStyles = (() => {
+    const texStyle = {
+      sword: trailSharpTexture(), blade: trailBandTexture(), spear: trailTipTexture(),
+      daggers: trailTwinTexture(), hammer: trailDustTexture(), fists: trailArcTexture(),
+    };
+    texs.push(texStyle.sword, texStyle.blade, texStyle.spear, texStyle.daggers, texStyle.hammer, texStyle.fists);
+    const defs = {
+      // 细亮青白：只有靠近刃尖的一线发光
+      sword: { tex: texStyle.sword, life: 0.17, inten: 1.3, head: 7, wAmt: 0.6, tint: 0xdcf4ff, tw: 0.32 },
+      // 宽暖带：整条刀身都在烧
+      blade: { tex: texStyle.blade, life: 0.25, inten: 1.12, head: 3.4, wAmt: 0.36, tint: 0xffc890, tw: 0.3 },
+      // 窄长尖端亮：亮点贴着枪尖拖久一点
+      spear: { tex: texStyle.spear, life: 0.22, inten: 1.38, head: 3.2, wAmt: 0.7, tint: 0xffe6dc, tw: 0.26 },
+      // 短促双段亮绿白
+      daggers: { tex: texStyle.daggers, life: 0.13, inten: 1.5, head: 5, wAmt: 0.55, tint: 0xd6ffd8, tw: 0.4 },
+      // 宽钝低亮带，尘色
+      hammer: { tex: texStyle.hammer, life: 0.27, inten: 0.74, head: 2.2, wAmt: 0.25, tint: 0xd6bd94, tw: 0.5 },
+      // 极短白色弧光
+      fists: { tex: texStyle.fists, life: 0.09, inten: 1.55, head: 4, wAmt: 0.7, tint: 0xffffff, tw: 0.55 },
+    };
+    for (const id in defs) {
+      const d = defs[id];
+      d.mat = new THREE.MeshBasicMaterial({
+        map: d.tex, vertexColors: true, transparent: true, depthWrite: false,
+        blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false, fog: false,
+      });
+      d.tintCol = new THREE.Color(d.tint);
+      mats.push(d.mat);
+    }
+    return defs;
+  })();
+  // style 不认识（含 undefined）就退回默认外观；用 hasOwnProperty 挡住原型上的名字
+  function trailDefOf(style) {
+    if (!style || !Object.prototype.hasOwnProperty.call(trailStyles, style)) return TRAIL_DEF;
+    return trailStyles[style];
+  }
 
   const trailFree = [];
   const trails = new Map();   // key -> 正在绘制的刀光
@@ -715,7 +1024,7 @@ export function createFX(scene, camera) {
     root.add(mesh);
     geos.push(geo);
     trailFree.push({
-      mesh, geo, posA, colA, key: null,
+      mesh, geo, posA, colA, key: null, def: TRAIL_DEF,
       base: new Float32Array(TRAIL_SAMPLES * 3), tip: new Float32Array(TRAIL_SAMPLES * 3),
       times: new Float32Array(TRAIL_SAMPLES), count: 0, ended: false,
       color: new THREE.Color(1, 1, 1),
@@ -758,6 +1067,15 @@ export function createFX(scene, camera) {
     const B = tr.base, T = tr.tip, TM = tr.times;
     const total = (n - 1) * TRAIL_SUB + 1;
     const cR = tr.color.r, cG = tr.color.g, cB = tr.color.b;
+    const def = tr.def;
+    const life = def.life, inten0 = def.inten, head = def.head, wAmt = def.wAmt, tw = def.tw;
+    // 偏色：按兵器给固定色调，tw=0 时完全不掺
+    let tR = cR, tG = cG, tB = cB;
+    if (tw > 0 && def.tintCol) {
+      tR = cR + (def.tintCol.r - cR) * tw;
+      tG = cG + (def.tintCol.g - cG) * tw;
+      tB = cB + (def.tintCol.b - cB) * tw;
+    }
     let k = 0;
     const write = (i0, i1, i2, i3, t) => {
       const o = k * 6;
@@ -766,11 +1084,11 @@ export function createFX(scene, camera) {
         P[o + 3 + c] = cr(T, i0, i1, i2, i3, t, c);
       }
       const tm = TM[i1] + (TM[i2] - TM[i1]) * t;
-      const fade = clamp01(1 - (now - tm) / TRAIL_LIFE);
+      const fade = clamp01(1 - (now - tm) / life);
       const s = k / (total - 1);
-      const inten = Math.pow(s, 1.25) * fade * 1.15;
-      const w = Math.pow(s, 6) * 0.55;
-      const r = (cR * (1 - w) + w) * inten, g = (cG * (1 - w) + w) * inten, b = (cB * (1 - w) + w) * inten;
+      const inten = Math.pow(s, 1.25) * fade * inten0;
+      const w = Math.pow(s, head) * wAmt;
+      const r = (tR * (1 - w) + w) * inten, g = (tG * (1 - w) + w) * inten, b = (tB * (1 - w) + w) * inten;
       C[o] = r; C[o + 1] = g; C[o + 2] = b;
       C[o + 3] = r; C[o + 4] = g; C[o + 5] = b;
       k++;
@@ -793,14 +1111,24 @@ export function createFX(scene, camera) {
     tr.count--;
   }
 
-  function trail(key, base, tip, c) {
+  function trail(key, base, tip, c, style) {
     if (!base || !tip) return;
     let tr = trails.get(key);
     if (tr && tr.count > 0 && now - tr.times[tr.count - 1] > 0.1) {
       detachTrail(tr);   // 中断过久：旧刀光自行淡出，开新一段
       tr = null;
     }
+    const def = trailDefOf(style);
+    if (tr && tr.def !== def) {
+      // 同一把刀中途换了兵器：旧段让它自己淡完，新段用新样式
+      detachTrail(tr);
+      tr = null;
+    }
     if (!tr) tr = allocTrail(key);
+    if (tr.def !== def) {
+      tr.def = def;
+      tr.mesh.material = def.mat;
+    }
     if (c !== undefined && c !== null) tr.color.copy(color(c, 0xffffff));
     let i;
     if (tr.count >= 2 && now - tr.times[tr.count - 2] < TRAIL_MIN_DT) {
@@ -829,7 +1157,8 @@ export function createFX(scene, camera) {
   }
 
   function stepTrail(tr) {
-    while (tr.count > 0 && now - tr.times[0] > TRAIL_LIFE) shiftTrail(tr);
+    const life = tr.def.life;
+    while (tr.count > 0 && now - tr.times[0] > life) shiftTrail(tr);
     if (tr.count === 0 || (tr.ended && tr.count < 2)) { releaseTrail(tr); return; }
     buildTrail(tr);
   }
@@ -986,6 +1315,84 @@ export function createFX(scene, camera) {
       o.m1.opacity = a;
       o.m2.opacity = a * 0.75;
       o.g.scale.setScalar(1);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 贴地冲击环：重落地、落斩用。没有立壁，扩得比空中 ring 更快
+  // -------------------------------------------------------------------------
+  const grings = [];
+  for (let i = 0; i < GRING_POOL; i++) {
+    const mRing = new THREE.MeshBasicMaterial({
+      map: texRing, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide, toneMapped: false, fog: false,
+    });
+    // 外圈尘土用普通混合，加色会把土染成发光的圈
+    const mDust = new THREE.MeshBasicMaterial({
+      map: texRing, transparent: true, depthWrite: false,
+      side: THREE.DoubleSide, toneMapped: false, fog: false,
+    });
+    mats.push(mRing, mDust);
+    const g = new THREE.Group();
+    const dust = new THREE.Mesh(ringGeo, mDust);
+    const flat = new THREE.Mesh(ringGeo, mRing);
+    dust.renderOrder = 10; flat.renderOrder = 11;
+    g.add(dust, flat);
+    g.visible = false;
+    root.add(g);
+    grings.push({ g, flat, dust, mRing, mDust, t: 0, dur: 0.4, radius: 3, active: false });
+  }
+  const _grCol = new THREE.Color();
+  const _grDust = new THREE.Color();
+
+  function groundRing(pos, radius = 3, c) {
+    if (!pos) return;
+    radius = Math.max(0.5, radius || 3);
+    let o = grings.find((r) => !r.active);
+    if (!o) { o = grings[0]; for (const r of grings) if (r.t / r.dur > o.t / o.dur) o = r; }
+    o.active = true; o.t = 0;
+    o.dur = Math.min(0.5, 0.28 + radius * 0.04);
+    o.radius = radius;
+    // 站在台阶/桥面上时地面函数会给出别的高度，差太远就以传进来的 y 为准
+    const gy = ground(pos.x, pos.y + 0.15, pos.z);
+    const y = Number.isFinite(gy) && Math.abs(gy - pos.y) < 0.8 ? gy : pos.y;
+    o.g.position.set(pos.x, y + 0.03, pos.z);
+    o.g.visible = true;
+    o.mRing.color.copy(color(c, 0xfff0c0));
+    // 尘色偏暖灰，跟着环色淡淡染一点，避免和本体脱节
+    _grCol.copy(o.mRing.color);
+    o.mDust.color.copy(_grDust.setHex(0xb2a48e)).lerp(_grCol, 0.18);
+    o.mRing.opacity = 1; o.mDust.opacity = 0.5;
+    // 起手就摆到最小，别在第一帧闪出上一轮的尺寸
+    o.flat.scale.set(0.02, 1, 0.02);
+    o.dust.scale.set(0.02, 1, 0.02);
+    // 地面浮尘：贴地往外扫，不往上飞
+    const n = 8 + Math.round(radius * 2);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + rand(-0.08, 0.08), sp = radius / o.dur * rand(0.55, 0.85);
+      _grDust.setHex(0xb2a48e).multiplyScalar(rand(0.85, 1.1));
+      const s = rand(0.3, 0.5);
+      emit(NORM, pos.x + Math.cos(a) * 0.35, y + rand(0.03, 0.12), pos.z + Math.sin(a) * 0.35,
+        Math.cos(a) * sp, rand(0.04, 0.3), Math.sin(a) * sp,
+        _grDust, rand(0.45, 0.7), s, s * rand(2.6, 3.6), 0.34, -0.05, 2.8, 0, 0.12, 0, y);
+    }
+  }
+
+  function updateGroundRings(dt) {
+    for (const o of grings) {
+      if (!o.active) continue;
+      o.t += dt;
+      const k = o.t / o.dur;
+      if (k >= 1) { o.active = false; o.g.visible = false; continue; }
+      // 二次缓出：一开始猛地铺开，尾巴慢慢停住
+      const e = 1 - (1 - k) * (1 - k);
+      const r = Math.max(0.01, o.radius * e);
+      o.flat.scale.set(r, 1, r);
+      // 尘土比亮环走得远一点、淡得更早，看起来像被推起来的灰
+      const rd = Math.max(0.01, o.radius * 1.22 * (1 - Math.pow(1 - k, 1.7)));
+      o.dust.scale.set(rd, 1, rd);
+      o.mRing.opacity = Math.pow(1 - k, 1.6);
+      o.mDust.opacity = 0.5 * Math.pow(1 - k, 2.4);
     }
   }
 
@@ -1234,7 +1641,9 @@ export function createFX(scene, camera) {
     updatePool(ADD, dt);
     updatePool(NORM, dt);
     updateDecals(dt);
+    updateSteps(dt);
     updateRings(dt);
+    updateGroundRings(dt);
     updateBursts(dt);
     updateLights(dt);
     updateAuras(dt);
@@ -1247,7 +1656,9 @@ export function createFX(scene, camera) {
     for (const P of [ADD, NORM]) { P.life.fill(0); P.alpha.fill(0); P.live = 0; P.aAlpha.needsUpdate = true; }
     ST.life.fill(0); ST.alpha.fill(0); ST.live = 0; ST.aAlpha.needsUpdate = true;
     DC.life.fill(0); DC.alphaArr.fill(0); DC.live = 0; DC.aAlpha.needsUpdate = true;
+    FS.life.fill(0); FS.alphaArr.fill(0); FS.live = 0; FS.aAlpha.needsUpdate = true;
     for (const o of rings) { o.active = false; o.g.visible = false; }
+    for (const o of grings) { o.active = false; o.g.visible = false; }
     for (const o of bursts) { o.active = false; o.mesh.visible = false; }
     for (const o of texts) { o.active = false; o.sprite.visible = false; }
     for (const o of lights) o.L.intensity = 0;
@@ -1263,7 +1674,10 @@ export function createFX(scene, camera) {
   }
 
   return {
+    // style 可选：'sword'|'blade'|'spear'|'daggers'|'hammer'|'fists'，不给就是旧外观
     trail, endTrail, spark, blood, dust, ring, burst, aura, text, update,
+    // 脚印/涟漪/轻尘；贴地冲击环（重落地、落斩）
+    footstep, groundRing,
     // 扩展（可选）：提供地面高度函数后，火花会在地面弹跳、血滴落地留下血迹
     setGround(fn) { groundFn = typeof fn === 'function' ? fn : null; },
     clear, dispose,

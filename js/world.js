@@ -3,8 +3,9 @@ import * as temple from './maps/temple.js';
 import * as bamboo from './maps/bamboo.js';
 import * as snow from './maps/snow.js';
 import * as town from './maps/town.js';
+import * as maple from './maps/maple.js';
 
-const ALL = [temple, bamboo, snow, town];
+const ALL = [temple, bamboo, snow, town, maple];
 
 export const MAPS = ALL.map(m => m.INFO);
 

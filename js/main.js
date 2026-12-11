@@ -31,7 +31,10 @@ const saveSettings = () => { try { localStorage.setItem(SKEY, JSON.stringify(set
 
 // ------------------------------------------------------------------ 渲染
 const canvas = $('#game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+// 中/高画质走后处理（look.js），场景渲染进多重采样目标，canvas 自身的 MSAA 就是白花的钱；
+// 低画质不开后处理，那时才需要 canvas 的抗锯齿。多重采样目标要 WebGL2，老设备上保留 canvas 抗锯齿。
+const hasWebGL2 = (() => { try { return !!document.createElement('canvas').getContext('webgl2'); } catch (e) { return false; } })();
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !(settings.quality >= 1 && hasWebGL2), powerPreference: 'high-performance' });
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -270,6 +273,8 @@ function setWorld(mapId) {
   scene.fog = null; scene.background = null;
   G.world = buildWorld(scene, renderer, mapId);
   G.mapId = G.world.id || mapId;
+  // 特效的地面函数：火花落地弹跳、血滴留渍、脚印贴合桥面/台阶都靠它；不接就默认 y=0
+  try { fx.setGround(G.world.groundAt ? (x, z, y) => G.world.groundAt(x, z, y) : null); } catch (e) { fx.setGround(null); }
   rig.setWorld(G.world);
   emit('worldChanged', G.world);
   G.pickups = new WeaponPickups(scene, G.world, (Math.random() * 1e9) | 0);
@@ -1235,8 +1240,9 @@ const clock = new THREE.Clock();
 let fpsAcc = 0, fpsN = 0;
 function frame() {
   requestAnimationFrame(frame);
-  let dt = Math.min(0.05, clock.getDelta());
-  const realDt = dt;
+  // 切到后台再回来时 getDelta 会很大，也会出现负值（系统时钟回拨）；钳住防止瞬移穿模
+  const realDt = Math.min(0.05, Math.max(0, clock.getDelta()));
+  let dt = realDt;
   if (G.slowT > 0) { G.slowT -= realDt; dt *= 0.35; } // 终结慢动作
   dt *= emitScale('timeScale', realDt);
   G.time += dt;
