@@ -3,6 +3,11 @@
 //
 // 控制消息统一带 `_net: 1` 字段（hello / welcome / join / leave / reject / ping / bye），
 // 由本模块内部消化，不会以 'message' 事件抛给游戏层；游戏层消息可自由使用任何 type。
+//
+// 两条通道：WebRTC（PeerJS，延迟低）与 MQTT 中继（普通 WebSocket，穿透防火墙）。
+// 房主两条都开；加入方先试 WebRTC，打不通就自动走中继，保证一定能进房。
+
+import { createRelayHost, createRelayClient } from './relay.js';
 
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ID_PREFIX = 'xiaren-';
@@ -15,6 +20,8 @@ const DEAD_AFTER = 10000;
 const HELLO_RETRY = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_DELAY = 1200;
+// WebRTC 打不通多久后改用中继
+const RELAY_AFTER = 6000;
 
 const PEER_OPTIONS = {
   debug: 0,
@@ -107,9 +114,12 @@ export function createNet() {
   let hostConn = null;
   let hostId = null;
   let hostLastRecv = 0;
+  let relayHost = null;
+  let relayClient = null;
 
   const net = {
     isHost: false,
+    relay: false, // 房主：是否有中继通道；客户端：本局是否走中继
     myId: null,
     roomCode: null,
     peers: new Map(), // 除自己外的所有玩家 id -> { name }
@@ -219,6 +229,8 @@ export function createNet() {
           hostId = id;
           attachReconnect(p);
           startPing();
+          // 同时开一条中继通道：WebRTC 直连被防火墙挡住时，好友仍能进房
+          if (p.id) relayHost = createRelayHost({ code, id: p.id, onConn: (conn) => onHostConnection(conn) });
           resolve(code);
         });
 
@@ -256,6 +268,7 @@ export function createNet() {
     if (closed) { try { conn.close(); } catch (e) { /* ignore */ } return; }
     const id = conn.peer;
     let accepted = false;
+    let acceptedConn = null;
 
     const handshakeTimer = setTimeout(() => {
       if (!accepted) { try { conn.close(); } catch (e) { /* ignore */ } }
@@ -278,6 +291,7 @@ export function createNet() {
           const old = conns.get(id);
           if (old && old.conn !== conn) { try { old.conn.close(); } catch (e) { /* ignore */ } }
           accepted = true;
+          acceptedConn = conn;
           const pname = cleanName(msg.name);
           const roster = [{ id: net.myId, name: myName }];
           for (const [pid, info] of net.peers) roster.push({ id: pid, name: info.name });
@@ -348,24 +362,35 @@ export function createNet() {
 
     return new Promise((resolve, reject) => {
       let settled = false;
-      const p = new Peer(PEER_OPTIONS);
+      // 直连和中继共用同一个玩家 id：房主那边按 id 去重，换通道就是替换旧连接
+      const relayId = 'c' + randomCode().toLowerCase() + Date.now().toString(36);
+      const p = new Peer(relayId, PEER_OPTIONS);
       peer = p;
       const targetId = ID_PREFIX + c.toLowerCase();
       let conn = null;
+      let candidates = [];
       let tries = 0;
-      let helloTimer = 0;
+      let relayTimer = 0;
       let retryTimer = 0;
 
-      const stopHello = () => { if (helloTimer) clearInterval(helloTimer); helloTimer = 0; };
+      const dropCandidates = (keep) => {
+        const rest = [];
+        for (const cand of candidates) {
+          if (cand === keep) { rest.push(cand); continue; }
+          try { cand.close(); } catch (e) { /* ignore */ }
+        }
+        candidates = rest;
+      };
 
       const fail = (err) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         clearTimeout(retryTimer);
-        stopHello();
-        if (hostConn) { try { hostConn.close(); } catch (e) { /* ignore */ } }
+        clearTimeout(relayTimer);
+        dropCandidates(null);
         hostConn = null;
+        if (relayClient) { try { relayClient.close(); } catch (e) { /* ignore */ } relayClient = null; }
         if (peer === p) destroyPeer();
         reject(err);
       };
@@ -373,58 +398,34 @@ export function createNet() {
       const timer = setTimeout(() => {
         // close() 之后 peer 已被清空：这次加入早已作废，报错只会误关用户新开的房间
         if (peer !== p) return;
-        fail(makeError('timeout', '找不到房间（连接超时）：请确认房间码，跨网对战时可能被防火墙挡住，可在「联机网络设置」配置 TURN 中继'));
+        fail(makeError('timeout', '找不到房间（连接超时）：请确认房间码。直连和中继都没能联系上房主，可能房间码有误或房主网络异常'));
       }, JOIN_TIMEOUT);
 
       const started = performance.now();
 
-      // 数据通道已开，但 hello 可能丢在半开的通道上：每秒重发，直到 welcome 回来
-      const greet = () => {
-        if (settled || !conn) return;
-        hostLastRecv = performance.now();
-        safeSend(conn, { _net: 1, type: 'hello', name: myName });
-      };
+      const isLive = (cand) => (settled ? conn === cand : candidates.includes(cand));
 
-      // 房主不在线、或数据通道在握手前断开：换一条连接再试，时限到了才算失败
-      const retry = (why) => {
-        if (settled || peer !== p || retryTimer) return;
-        stopHello();
-        const old = conn;
-        conn = null;
-        hostConn = null;
-        if (old) { try { old.close(); } catch (e) { /* ignore */ } }
-        if (tries >= CONNECT_TRIES || performance.now() - started > JOIN_TIMEOUT - 2000) {
-          fail(why);
-          return;
-        }
-        console.warn('[net] join retry', tries, why && why.message);
-        retryTimer = setTimeout(dial, RETRY_DELAY);
-      };
-
-      const dial = () => {
-        if (settled || peer !== p) return;
-        retryTimer = 0;
-        tries++;
-        let next;
-        try {
-          next = p.connect(targetId, { reliable: true, serialization: 'json', metadata: { name: myName } });
-        } catch (e) {
-          retry(makeError('webrtc', ERROR_TEXT.webrtc));
-          return;
-        }
-        if (!next) { retry(makeError('webrtc', ERROR_TEXT.webrtc)); return; }
-        conn = next;
-        hostConn = next;
+      // 任意一条通道上的握手：发 hello，等 welcome；哪条先回就用哪条
+      const attach = (next, kind) => {
+        if (settled) { try { next.close(); } catch (e) { /* ignore */ } return; }
+        candidates.push(next);
+        let hb = 0;
+        const stop = () => { if (hb) clearInterval(hb); hb = 0; };
+        const hello = () => {
+          if (!isLive(next)) { stop(); return; }
+          hostLastRecv = performance.now();
+          safeSend(next, { _net: 1, type: 'hello', name: myName });
+        };
 
         next.on('open', () => {
-          if (settled || conn !== next) return;
-          greet();
-          stopHello();
-          helloTimer = setInterval(greet, HELLO_RETRY);
+          if (!isLive(next)) return;
+          hello();
+          stop();
+          hb = setInterval(hello, HELLO_RETRY);
         });
 
         next.on('data', (msg) => {
-          if (closed || conn !== next || !msg || typeof msg !== 'object') return;
+          if (closed || !isLive(next) || !msg || typeof msg !== 'object') return;
           hostLastRecv = performance.now();
           if (msg._net) {
             switch (msg.type) {
@@ -433,9 +434,14 @@ export function createNet() {
                 settled = true;
                 clearTimeout(timer);
                 clearTimeout(retryTimer);
-                stopHello();
+                clearTimeout(relayTimer);
+                stop();
+                conn = next;
+                hostConn = next;
+                dropCandidates(next);
                 net.isHost = false;
-                net.myId = msg.id || p.id;
+                net.relay = kind === 'relay';
+                net.myId = msg.id || (kind === 'relay' ? relayId : p.id);
                 net.roomCode = c;
                 hostId = msg.hostId || targetId;
                 net.peers.clear();
@@ -445,6 +451,8 @@ export function createNet() {
                 }
                 startPing();
                 for (const [pid, info] of net.peers) emit('join', pid, info.name);
+                // 走中继时 WebRTC 用不上了，释放信令连接
+                if (kind === 'relay' && peer === p) destroyPeer();
                 resolve();
                 return;
               }
@@ -473,29 +481,90 @@ export function createNet() {
           emit('message', msg, fromId);
         });
 
+        const gone = (why) => {
+          if (!isLive(next)) return;
+          stop();
+          candidates = candidates.filter((x) => x !== next);
+          if (conn === next) { conn = null; hostConn = null; }
+          if (kind === 'webrtc' && !settled) retry(why, next);
+        };
+
         next.on('close', () => {
-          if (conn !== next) return;
-          if (!settled) { retry(makeError('closed', '与房间的连接被关闭')); return; }
+          if (settled && conn !== next) return;
+          if (!settled) { gone(makeError('closed', '与房间的连接被关闭')); return; }
           hostGone();
         });
         next.on('error', (e) => {
-          console.warn('[net] host conn error', e);
-          if (conn !== next) return;
-          if (!settled) { retry(makeError('webrtc', ERROR_TEXT.webrtc)); return; }
+          if (!isLive(next)) return;
+          if (!settled) { gone(makeError('webrtc', ERROR_TEXT.webrtc)); return; }
           hostGone();
         });
         const pc = next.peerConnection;
         if (pc) {
           pc.addEventListener('iceconnectionstatechange', () => {
-            if (conn !== next) return;
+            if (!isLive(next)) return;
             const st = pc.iceConnectionState;
             if (st === 'failed') {
-              if (!settled) retry(makeError('webrtc', ERROR_TEXT.webrtc));
+              if (!settled) gone(makeError('webrtc', ERROR_TEXT.webrtc));
               else hostGone();
             }
           });
         }
       };
+
+      // 直连彻底放弃后，中继就是唯一通道；到这一步还没起来就立刻失败
+      const failIfNoChannel = (why) => {
+        if (settled) return;
+        if (candidates.length) return;
+        fail(why);
+      };
+
+      // WebRTC 直连：房主不在线、或数据通道在握手前断开，换一条连接再试
+      const retry = (why, dead) => {
+        if (settled || peer !== p || retryTimer) return;
+        if (dead && conn === dead) hostConn = null;
+        if (tries >= CONNECT_TRIES || performance.now() - started > JOIN_TIMEOUT - 2000) {
+          // WebRTC 走不通就靠中继；中继也还没起来，就同时确保中继已启动
+          if (!relayClient) startRelay();
+          if (!candidates.length) failIfNoChannel(why);
+          return;
+        }
+        console.warn('[net] join retry', tries, why && why.message);
+        retryTimer = setTimeout(() => { retryTimer = 0; dial(); }, RETRY_DELAY);
+      };
+
+      const dial = () => {
+        if (settled || peer !== p) return;
+        tries++;
+        let next;
+        try {
+          next = p.connect(targetId, { reliable: true, serialization: 'json', metadata: { name: myName } });
+        } catch (e) {
+          retry(makeError('webrtc', ERROR_TEXT.webrtc));
+          return;
+        }
+        if (!next) { retry(makeError('webrtc', ERROR_TEXT.webrtc)); return; }
+        hostConn = next;
+        attach(next, 'webrtc');
+      };
+
+      // 中继通道：WebRTC 直连迟迟打不通（对称 NAT、单位/校园网）时兜底
+      const startRelay = () => {
+        if (settled || peer !== p || relayClient) return;
+        try {
+          relayClient = createRelayClient({ code: c, id: relayId });
+        } catch (e) { return; }
+        relayClient.on('close', () => {
+          if (settled && conn === relayClient) hostGone();
+          else if (!settled) failIfNoChannel(makeError('relay-down', '中继连接中断，请稍后重试'));
+        });
+        attach(relayClient, 'relay');
+      };
+
+      relayTimer = setTimeout(() => {
+        relayTimer = 0;
+        if (!settled) startRelay();
+      }, RELAY_AFTER);
 
       p.on('open', () => {
         if (peer !== p || settled) return;
@@ -506,8 +575,10 @@ export function createNet() {
       p.on('error', (err) => {
         if (peer !== p) return;
         if (!settled) {
-          // 房主还没连上信令服务器时 peer-unavailable 是暂时的，重试而不是立刻失败
+          // 房主还没连上信令服务器时 peer-unavailable 是暂时的，重试而不是立刻失败；
+          // 中继已经启动时，WebRTC 失败不再让整个加入失败
           if (err && err.type === 'peer-unavailable' && tries < CONNECT_TRIES) { retry(friendly(err)); return; }
+          if (relayClient) { console.warn('[net] webrtc unavailable, using relay', err && err.type); return; }
           fail(friendly(err));
           return;
         }
@@ -555,6 +626,7 @@ export function createNet() {
         safeSend(c.conn, { _net: 1, type: 'bye' });
       }
     }
+    if (relayHost) { try { relayHost.close(); } catch (e) { /* ignore */ } relayHost = null; }
     closed = true;
     stopPing();
     const toClose = [...conns.values()].map((c) => c.conn);
@@ -573,6 +645,7 @@ export function createNet() {
     net.myId = null;
     net.roomCode = null;
     hostId = null;
+    if (relayClient) { try { relayClient.close(); } catch (e) { /* ignore */ } relayClient = null; }
   }
 
   return net;

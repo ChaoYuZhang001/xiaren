@@ -288,14 +288,21 @@ export default function netcfg(api) {
     if (!s) return;
     const t = loadTurn();
     s.classList.remove('nc-warn');
-    s.textContent = t ? '已配置自定义中继：' + hostOf(t.urls[0]) : '中继：默认（公共 STUN + openrelay 中继）';
+    const net = st.net;
+    if (net && net.roomCode && !net.isHost) {
+      s.textContent = net.relay
+        ? '已连上房间：当前走中继通道（延迟略高，但能穿透网络限制）'
+        : '已连上房间：当前是 WebRTC 直连';
+      return;
+    }
+    s.textContent = t ? '已配置自定义中继：' + hostOf(t.urls[0]) : '中继：内置两条（直连走不通时自动切换）';
   }
   function onNetErr() {
     const err = document.getElementById('netErr'), btn = document.getElementById('btnNetCfg'), s = document.getElementById('ncState');
     if (!err || !btn) return;
-    const need = /WebRTC|防火墙|连接超时|连接被关闭/.test(err.textContent || '');
+    const need = /WebRTC|防火墙|连接超时|连接被关闭|中继/.test(err.textContent || '');
     btn.classList.toggle('nc-pulse', need);
-    if (need && s) { s.textContent = '可能被网络限制挡住了：配置一个 TURN 中继后再试试。'; s.classList.add('nc-warn'); }
+    if (need && s) { s.textContent = '可能被网络限制挡住了：配置一个 TURN 中继可以多一条通路。'; s.classList.add('nc-warn'); }
     else refreshState();
   }
   function mountEntry() {
