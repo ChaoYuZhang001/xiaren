@@ -232,7 +232,11 @@ function applyHitResult(att, vic, info, r) {
     ctx.sfx(heavy || info.special ? 'hitHeavy' : 'hit', vic.pos, { pitch: 0.9 + Math.random() * 0.2 });
     if (info.special) fx.burst(pos, 0xffd27a);
     if (involved) rig.shake(info.special ? 0.35 : heavy ? 0.22 : 0.1, heavy ? 0.25 : 0.14);
-    if (vic === G.player) hud.flashDamage();
+    if (vic === G.player) {
+      hud.flashDamage();
+      // 方向指示：info.dir 是"打在身上的方向"，正好是从攻击者指向受害者的向量
+      if (hud.hitFrom) hud.hitFrom(dir.x, dir.z, !!(heavy || info.special), rig.yaw);
+    }
     if (r.killed) { ctx.sfx('ko', vic.pos); if (involved) rig.kick(6); }
   } else if (r.type === 'block') {
     fx.spark(pos, dv, 0xffe2a0);

@@ -21,6 +21,7 @@ export function createHUD(root) {
     <div class="hud-pickup"></div>
     <div class="hud-bars"></div>
     <div class="hud-board"></div>
+    <div class="hud-hitdir"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <div class="hud-vignette"></div>
   `;
   const $ = s => root.querySelector(s);
@@ -31,7 +32,40 @@ export function createHUD(root) {
     timer: $('.hud-timer'), score: $('.hud-score'), feed: $('.hud-feed'),
     combo: $('.hud-combo'), comboNum: $('.hud-combo b'), move: $('.hud-move'), center: $('.hud-center'),
     hint: $('.hud-hint'), pickup: $('.hud-pickup'), bars: $('.hud-bars'), board: $('.hud-board'), vig: $('.hud-vignette'),
+    hitdir: $('.hud-hitdir'), hitdirSecs: Array.from(root.querySelectorAll('.hud-hitdir i')),
   };
+  // 受击方向指示器：8 个方向各一段弧。
+  // 画法：每段是一个"朝上的弧"（横向细长、上方圆角），以角色所在（屏幕中心）为旋转原点，
+  // 整体绕原点转 45°×k 就到了对应方向。这样弧永远朝屏幕外侧鼓、内侧凹，
+  // 不用管浏览器对 border/conic 的旋转方向，也不用第二次推导。
+  const HITDIR_TX = 0.0;                 // 弧相对原点的横向偏移（0 = 正上/下/左/右）
+  const HITDIR_RY = -27;                 // 弧离屏幕中心的距离（vh，负数 = 向上）
+  const HITDIR_W = 17;                   // 弧宽（vw）
+  const HITDIR_H = 2.0;                  // 弧线粗细（vh）
+  {
+    const dirBox = el.hitdir;
+    dirBox.style.cssText = 'position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;z-index:6';
+    el.hitdirSecs.forEach(d => {
+      d.style.cssText = [
+        'position:absolute',
+        `left:${HITDIR_TX - HITDIR_W / 2}vw`,
+        `top:${HITDIR_RY}vh`,
+        `width:${HITDIR_W}vw`,
+        `height:${HITDIR_H}vh`,
+        'border-radius:50%',
+        'background:radial-gradient(ellipse at 50% 130%, rgba(255,120,96,.98) 0%, rgba(255,60,40,.9) 42%, rgba(220,30,20,.15) 78%, rgba(200,20,20,0) 100%)',
+        'filter:drop-shadow(0 0 .9vh rgba(255,50,35,.75))',
+        // 绕屏幕中心旋转。元素顶边在 HITDIR_RY，弧中心再往下 H/2，
+        // 从弧中心到屏幕中心的距离就是 |HITDIR_RY| + H/2。
+        `transform-origin:50% ${-HITDIR_RY + HITDIR_H / 2}vh`,
+        'opacity:0', 'will-change:opacity,transform', 'pointer-events:none',
+      ].join(';');
+    });
+  }
+  const HITDIR_LIFE = 0.4;              // 淡出时长
+  const hitdirT = new Array(8).fill(0);
+  const hitdirStr = new Array(8).fill(0);
+  const hitdirOn = () => root.style.display !== 'none' && !root.classList.contains('hud-off');
   let trailHp = 1, lastHp = 1, trailDelay = 0;
   let comboShown = 0, comboHideT = 0;
   let moveT = 0, centerT = 0, hintT = 0;
@@ -61,6 +95,7 @@ export function createHUD(root) {
       for (const [, b] of barPool) b.d.remove();
       barPool.clear();
       el.board.classList.remove('on');
+      for (let i = 0; i < 8; i++) { hitdirT[i] = 0; if (el.hitdirSecs[i]) el.hitdirSecs[i].style.opacity = '0'; }
     },
     update(dt, { player, fighters, camera, timerText, scoreText, showBoard, boardRows, nearPickup, renderer }) {
       // 玩家
@@ -103,6 +138,16 @@ export function createHUD(root) {
       // 拾取提示
       const pk = nearPickup ? `按 <b>E</b> 拾取 ${esc(nearPickup)}` : '';
       if (el.pickup.innerHTML !== pk) { el.pickup.innerHTML = pk; el.pickup.classList.toggle('on', !!pk); }
+      // 受击方向指示器淡出：统一在主循环里递减，不用 rAF，避免和暂停/慢镜脱节
+      for (let i = 0; i < 8; i++) {
+        if (hitdirT[i] <= 0) continue;
+        hitdirT[i] -= dt;
+        const d = el.hitdirSecs[i];
+        if (!d) continue;
+        if (hitdirT[i] <= 0) { hitdirT[i] = 0; d.style.opacity = '0'; continue; }
+        const k = hitdirT[i] / HITDIR_LIFE;
+        d.style.opacity = String((hitdirOn() ? hitdirStr[i] : 0) * Math.min(1, k * 1.6));
+      }
       // 定时淡出
       if (moveT > 0) { moveT -= dt; if (moveT <= 0) el.move.classList.remove('on'); }
       if (centerT > 0) { centerT -= dt; if (centerT <= 0) el.center.classList.remove('on'); }
@@ -176,6 +221,28 @@ export function createHUD(root) {
     },
     flashDamage() {
       root.classList.remove('dmg'); void root.offsetWidth; root.classList.add('dmg');
+    },
+    // dirX/dirZ 是"攻击打在身上的方向"（世界坐标，和 receiveHit 的 info.dir 一致）。
+    // camYaw 是镜头 yaw。屏幕上：镜头正前方 = 屏幕上方。
+    hitFrom(dirX, dirZ, strong, camYaw) {
+      if (!dirX && !dirZ) return;
+      // dir 是攻击者→受害者（receiveHit 的 info.dir），所以攻击者在受害者的 -dir 侧；
+      // 但屏幕方位取的是"从受害者看向攻击者"的方向，正好又是 +dir 与世界方位的换算。
+      // 镜头前向 = (-sin yaw, -cos yaw)，其世界方位角恰好就是 yaw（抵消了负号），
+      // 所以 rel = atan2(dir) - camYaw 就是相对镜头的屏幕角，0 = 正前方 = 屏幕上方。
+      const ax = Math.atan2(dirX, dirZ);          // 世界方位
+      // CSS rotate 是顺时针为正，而 atan2(x,z) 的方位角也是从 +Z 顺时针算的；
+      // 但屏幕坐标 y 向下，两者方向相反，取负号才是屏幕上的顺时针。
+      let rel = -(ax - camYaw);                   // 转成"相对镜头前向"的屏幕角
+      rel = ((rel % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      const sec = Math.round(rel / (Math.PI / 4)) % 8;
+      hitdirT[sec] = 0.4;
+      hitdirStr[sec] = strong ? 1 : 0.6;
+      const d = el.hitdirSecs[sec];
+      if (!d || !hitdirOn()) return;
+      d.style.opacity = String(strong ? 0.95 : 0.6);
+      // 环本身已经以屏幕中心为圆心，转一下就对应到那一侧的屏幕边缘
+      d.style.transform = `rotate(${sec * 45}deg)`;
     },
   };
   return hud;
