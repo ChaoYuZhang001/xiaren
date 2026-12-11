@@ -1002,7 +1002,7 @@ export function buildWeaponModel(w, color = 0xd8e0ea) {
 
 export class WeaponPickups {
   constructor(scene, world, seed = 1) {
-    this.scene = scene; this.group = new THREE.Group(); scene.add(this.group);
+    this.scene = scene; this.world = world; this.group = new THREE.Group(); scene.add(this.group);
     this.items = [];
     this.autoRespawn = true; this.onRespawn = null;
     let s = seed >>> 0 || 1;
@@ -1102,6 +1102,7 @@ export class WeaponPickups {
       beam: null, ring: null, glow: null, model: null, weapon: null,
       active: false, timer: 0, respawn: 0, dynamic: true, oneShot: true,
       vx: 0, vy: 0, vz: 0, grounded: true,
+      life: opts.life != null ? opts.life : 30,   // 没人捡就自己消失，别在场上越积越多
     };
     it.node.position.copy(pos);
     this.group.add(it.node);
@@ -1110,10 +1111,15 @@ export class WeaponPickups {
     return it;
   }
 
-  // 重开一局：同一张图 world 会被复用，被吃掉的血包/兵器要复原
+  // 重开一局：同一张图 world 会被复用，被吃掉的血包/兵器要复原，上一局的临时掉落清掉
   reset() {
     for (const it of this.items) {
-      if (it.oneShot) continue;          // A1 的临时掉落物留在原地自然消亡
+      // A1 打出来的动态掉落物不跨局保留，否则越攒越多
+      if (it.oneShot) {
+        if (it.active) { it.active = false; it.node.visible = false; it.node.parent && it.node.parent.remove(it.node); }
+        it.expired = true;
+        continue;
+      }
       if (it.active) continue;
       if (it.kind === 'health') this.spawnHealth(it); else this.spawn(it);
     }
@@ -1133,6 +1139,21 @@ export class WeaponPickups {
         continue;
       }
       if (!it.model) continue;
+      // 动态掉落物：从碎裂点弹出去，落回地面后才算可拾取
+      if (!it.grounded) {
+        it.vy -= 22 * dt;
+        it.pos.x += it.vx * dt; it.pos.y += it.vy * dt; it.pos.z += it.vz * dt;
+        const g = this.world && this.world.groundAt ? this.world.groundAt(it.pos.x, it.pos.z, it.pos.y + 1) : 0;
+        if (it.pos.y <= g && it.vy < 0) {
+          it.pos.y = g; it.grounded = true; it.vx = 0; it.vz = 0; it.vy = 0;
+        }
+        it.node.position.copy(it.pos);
+      }
+      // 动态掉落物的寿命：30 秒没人捡就消失，别在场上越积越多
+      if (it.dynamic) {
+        it.life -= dt;
+        if (it.life <= 0) it.expired = true;
+      }
       if (it.kind === 'health') {
         it.model.rotation.y = time * 0.8 + it.i;
         it.model.position.y = Math.sin(time * 2 + it.i) * 0.06;
@@ -1145,6 +1166,15 @@ export class WeaponPickups {
         it.glow.scale.setScalar(1.2 + p * 0.4);
       }
       if (it.ring) it.ring.scale.setScalar(1 + (time * 0.6 + it.i * 0.3) % 1 * 0.35);
+    }
+    // 过期的动态掉落物：隐藏并永久失活。不能从 items 里删——索引是联机同步的键，
+    // 两端动态项数量不同，一删就错位。留在池里不激活，代价只是一个空对象。
+    if (this.items.some(it => it.expired)) {
+      for (const it of this.items) {
+        if (!it.expired) continue;
+        it.active = false; it.node.visible = false; it.timer = 1e9;
+        it.node.parent && it.node.parent.remove(it.node);
+      }
     }
   }
   nearest(pos, r = 1.5) {

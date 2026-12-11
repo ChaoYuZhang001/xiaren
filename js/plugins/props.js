@@ -12,6 +12,19 @@ const DEBRIS_LIFE = 2.6;
 const SPLASH_DMG = 6;        // 碎裂溅伤
 const SPLASH_R = 2.2;
 
+// 打碎后掉什么。掉率按道具体量走：酒坛最容易出东西（本来就装着酒），
+// 石灯/树桩是实心的，什么都没有。掉出来的东西走 WeaponPickups.spawnAt()，
+// 是 dynamic + oneShot 项，不进 pickState()，纯本地表现。
+//   health  红团    weight 越大越常见
+//   toxic   青团（有毒）
+//   weapon  随机兵器
+const DROP = {
+  jar:    [{ kind: 'health', p: 0.34 }, { kind: 'toxic', p: 0.10 }, { kind: 'weapon', p: 0.16 }],
+  barrel: [{ kind: 'health', p: 0.26 }, { kind: 'toxic', p: 0.08 }, { kind: 'weapon', p: 0.14 }],
+  crate:  [{ kind: 'weapon', p: 0.22 }, { kind: 'health', p: 0.12 }],
+  snow:   [{ kind: 'health', p: 0.08 }],
+};
+
 // 地图 × 道具类型
 // kind: jar 酒坛 / crate 木箱 / lamp 石灯 / barrel 木桶 / stump 树桩 / snow 雪堆
 const PLACE = {
@@ -236,6 +249,28 @@ export default function (api) {
     }
   }
 
+  // 打碎坛子/木桶后掉一个拾取物：走 WeaponPickups.spawnAt 建 dynamic 项，
+  // 给一个向上的初速做抛物线，落地后就是正常的可拾取物，30 秒后自行消失。
+  function dropFrom(p) {
+    const table = DROP[p.kind];
+    if (!table || !G.pickups) return;
+    let r = Math.random(), pick = null;
+    for (const e of table) { if ((r -= e.p) <= 0) { pick = e; break; } }
+    if (!pick) return;
+    let kind = pick.kind, toxic = false;
+    if (kind === 'weapon' && (!api.WIDS || !api.WIDS.length)) kind = 'health';
+    if (kind === 'toxic') { kind = 'health'; toxic = true; }
+    const at = new THREE.Vector3(p.x, p.y + p.h * 0.6, p.z);
+    const it = G.pickups.spawnAt(kind, at, { toxic });
+    // 往碎裂方向弹出去一点，别跟碎片堆在同一个点上
+    const a = Math.random() * Math.PI * 2;
+    it.vx = Math.cos(a) * (1.4 + Math.random() * 1.2);
+    it.vz = Math.sin(a) * (1.4 + Math.random() * 1.2);
+    it.vy = 3.2 + Math.random() * 1.4;
+    it.grounded = false;
+    it.bornT = 0;
+  }
+
   function breakProp(p, dir, power) {
     if (!p.alive) return;
     p.alive = false;
@@ -257,6 +292,7 @@ export default function (api) {
     fx.groundRing(new THREE.Vector3(p.x, p.y, p.z), look.rad, look.ring);
     shard(p, p.kind, dir);
     p.node.parent && p.node.parent.remove(p.node);
+    dropFrom(p);
     // 溅伤：附近站着的角色掉一点血。只走 receiveHit（fighter.js 的公开受击入口），
     // 不碰私有字段，挡格、无敌帧、死亡流程都还是原逻辑
     const list = G.fighters || [];
@@ -373,7 +409,8 @@ export default function (api) {
   return {
     worldWillChange() { clear(); },
     worldChanged() { spawnProps(); },
-    matchStart() { spawnProps(); },
+    // 开局把道具整个重建：同一张图 world 会复用，上一局打碎的坛子不该还是碎的
+    matchStart() { clear(); spawnProps(); },
     update(dt) {
       if (!S.built) spawnProps();
       if (!G.running || G.mode === 'attract') return;
