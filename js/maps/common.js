@@ -49,6 +49,7 @@ export class MapBuilder {
     this.platforms = [];   // { minX,maxX,minZ,maxZ, y } 或 { ..., ramp:{axis:'x'|'z', y0, y1} }
     this.spawnPoints = [];
     this.weaponSpawns = [];
+    this.healthSpawns = [];
     this.updaters = [];
     this.bounds = { minX: -30, maxX: 30, minZ: -30, maxZ: 30 };
     this.killY = -1000;
@@ -113,6 +114,37 @@ export class MapBuilder {
     return best;
   }
 
+  // 某点是否被实心碰撞体占住（血包不能生在墙里，否则玩家和 AI 都碰不到）
+  solidAt(x, y, z, m = 0.55) {
+    for (const c of this.colliders) {
+      if (x > c.min.x - m && x < c.max.x + m && z > c.min.z - m && z < c.max.z + m &&
+          y + 1.4 > c.min.y && y < c.max.y) return true;
+    }
+    return false;
+  }
+
+  // 血包落点：写死坐标，但若该点被建筑占住，就在 0.5m 一圈圈向外找最近的空位。
+  // 三红一青，最后一项（index 3）固定是毒包。
+  health(x, z, toxic) {
+    let bx = x, bz = z, by = this.groundAt(x, z, 100);
+    if (this.solidAt(bx, by, bz)) {
+      outer:
+      for (let r = 1; r <= 8; r += 0.5) {
+        const steps = Math.max(8, Math.round(r * 8));
+        for (let s = 0; s < steps; s++) {
+          const a = s / steps * Math.PI * 2;
+          const tx = x + Math.cos(a) * r, tz = z + Math.sin(a) * r;
+          const ty = this.groundAt(tx, tz, 100);
+          if (!this.solidAt(tx, ty, tz)) { bx = tx; bz = tz; by = ty; break outer; }
+        }
+      }
+    }
+    const v = new THREE.Vector3(bx, by, bz);
+    v.toxic = !!toxic;
+    this.healthSpawns.push(v);
+    return v;
+  }
+
   finish() {
     this.flush();
     const self = this;
@@ -121,6 +153,7 @@ export class MapBuilder {
       group: this.group,
       spawnPoints: this.spawnPoints,
       weaponSpawns: this.weaponSpawns,
+      healthSpawns: this.healthSpawns,
       colliders: this.colliders,
       bounds: this.bounds,
       killY: this.killY,
@@ -136,6 +169,7 @@ export class MapBuilder {
     };
   }
 }
+
 
 // 标准灯光：半球光 + 投影太阳光
 export function standardLights(mb, { sky = 0xbfd4e6, ground = 0x4a3f30, hemi = 0.6, sun = 0xfff1d6, sunI = 2.2, sunPos = [30, 45, 20], size = 45 } = {}) {

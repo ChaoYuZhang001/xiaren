@@ -403,6 +403,9 @@ export function build(scene, renderer) {
   // ---------- 出生点 / 武器点 ----------
   const SP = [[-22, -22], [-4, -24], [12, -17], [25, -25], [-24, -8], [2, -8], [20, -6], [-18, 20], [2, 16], [20, 21]];
   for (const [x, z] of SP) mb.spawnPoints.push(new THREE.Vector3(x, mb.groundAt(x, z, 10), z));
+
+  // 回血包：三红一青。竹海层次多，毒包藏在竹林深处
+  mb.health(6, -20); mb.health(-24, 5); mb.health(-12, -13); mb.health(-3, 4, true);
   const WP = [[bx, bz], [sxs, szc], [px, pz + 3], [-16, -10], [16, -2], [-14, 22], [24, 14], [0, -17]];
   for (const [x, z] of WP) mb.weaponSpawns.push(new THREE.Vector3(x, mb.groundAt(x, z, 10), z));
 

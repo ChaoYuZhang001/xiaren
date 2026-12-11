@@ -290,6 +290,7 @@ export default function (api) {
       if (!bodyHit && !swinging) continue;
       let segs = null;
       if (swinging) { try { segs = f.char.weaponSegments(); } catch (e) { segs = null; } }
+      if (!Array.isArray(segs)) segs = null;
       if (!bodyHit && (!segs || !segs.length)) continue;
       for (const p of S.props) {
         if (!p.alive) continue;

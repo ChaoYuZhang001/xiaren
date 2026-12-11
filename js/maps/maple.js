@@ -509,6 +509,9 @@ export function build(scene, renderer) {
   const WP = [[0, -11], [bx, bz - 5.6], [px, pz + 3.2], [17.5, -12.5], [-16, 11], [4, 13]];
   for (const [x, z] of WP) mb.weaponSpawns.push(new THREE.Vector3(x, mb.groundAt(x, z, 10), z));
 
+  // 回血包：三红一青。枫谷断崖上放一个，毒包放在北侧林子
+  mb.health(23, -15); mb.health(23, 17); mb.health(-10, 5); mb.health(-11, -7, true);
+
   // ---------- 动画 ----------
   const dummy = new THREE.Object3D();
   mb.updaters.push((dt, t) => {

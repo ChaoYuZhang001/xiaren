@@ -229,14 +229,24 @@ export class AIController {
     if (this.mode === 'attack' && this.comboLeft > 0) return;
     // 低血撤退
     if (f.hp < 25 && tg.hp > f.hp + 20 && Math.random() < 0.25) { this.mode = 'retreat'; this.modeT = 0; return; }
-    // 捡武器
+    // 捡东西：掉血了优先找回血包，满血才去换兵器
     const pickups = this.ctx.pickups ? this.ctx.pickups() : null;
-    if (pickups && Math.random() < 0.07 && dist > 4) {
-      let best = null, bd = 12;
+    const hurt = f.hp < f.maxHp * 0.7;
+    if (pickups && (hurt || Math.random() < 0.12) && dist > 3) {
+      let best = null, bs = -1e9;
       for (const it of pickups.items) {
-        if (!it.active || it.weapon === f.weapon) continue;
+        if (!it.active) continue;
+        const health = it.kind === 'health';
+        if (health) {
+          if (it.toxic && f.hp < 45) continue;            // 残血别把自己毒死
+          if (!it.toxic && f.hp > f.maxHp - 8) continue;  // 快满了不值得跑一趟
+        } else if (it.weapon === f.weapon) continue;
         const d = Math.hypot(it.pos.x - f.pos.x, it.pos.z - f.pos.z);
-        if (d < bd && (!world || Math.abs((world.groundAt ? world.groundAt(it.pos.x, it.pos.z, f.pos.y + 1) : 0) - f.pos.y) < 1.2)) { bd = d; best = it; }
+        if (d > 18) continue;
+        if (world && Math.abs((world.groundAt ? world.groundAt(it.pos.x, it.pos.z, f.pos.y + 1) : 0) - f.pos.y) > 1.6) continue;
+        // 近的优先；回血包额外加权，血越少权重越高
+        const s = -d + (health ? 6 + (1 - f.hp / f.maxHp) * 10 : 0);
+        if (s > bs) { bs = s; best = it; }
       }
       if (best) { this.pickupGoal = best; this.mode = 'pickup'; this.modeT = 0; return; }
     }

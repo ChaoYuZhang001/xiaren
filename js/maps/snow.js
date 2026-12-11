@@ -296,6 +296,9 @@ export function build(scene, renderer) {
   for (const p of spawns) mb.spawnPoints.push(new THREE.Vector3(...p));
   for (const p of weps) mb.weaponSpawns.push(new THREE.Vector3(...p));
 
+  // 回血包：三红一青。雪峰西侧雪原开阔，毒包丢在最远的西南角
+  mb.health(-11, 6); mb.health(-27, -7); mb.health(12, -25); mb.health(12, 25, true);
+
   // ---------- 雪松（实例化）----------
   const keep = [...spawns, ...weps].map(p => [p[0], p[2]]).concat(field.map(p => [p[0], p[1]]), boulders.map(b => [b[0], b[1]]), [[-22, -16], [-22, 16], [-26, 0]]);
   const trees = [];

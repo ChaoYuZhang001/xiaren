@@ -169,13 +169,29 @@ const ctx = {
     if (!pk) return false;
     const it = pk.nearest(f.pos, 1.5);
     if (!it) return false;
-    const w = pk.take(it.i);
-    if (!w) return false;
-    f.setWeapon(w);
-    fx.burst(new THREE.Vector3(it.pos.x, it.pos.y + 1, it.pos.z), 0xffd38a);
+    const got = pk.take(it.i);
+    if (!got) return false;
+    const at = new THREE.Vector3(it.pos.x, it.pos.y + 1.2, it.pos.z);
+    if (got.kind === 'weapon') {
+      f.setWeapon(got.weapon);
+      fx.burst(new THREE.Vector3(it.pos.x, it.pos.y + 1, it.pos.z), 0xffd38a);
+      if (f === G.player) hud.hint('获得兵器：' + wInfo(got.weapon).name, 2);
+    } else {
+      // 血包/毒包不进受击管线：那条路会被盾挡、被弹反返气、被复活无敌吞掉，还会把人强行转 180°
+      const d = got.amount || (got.toxic ? 15 : 30);
+      if (got.toxic) {
+        f.hp = Math.max(1, f.hp - d);            // 保底 1 点，毒包不可致死
+        f.flash = 0.7; f.hitStop = 0.05;
+        fx.burst(new THREE.Vector3(it.pos.x, it.pos.y + 1, it.pos.z), 0x5fa9a0);
+        if (f === G.player) { fx.text(at, '-' + d, 0x8fd0c4); hud.hint('青团有毒！', 1.4); }
+      } else {
+        f.hp = Math.min(f.maxHp, f.hp + d);
+        fx.burst(new THREE.Vector3(it.pos.x, it.pos.y + 1, it.pos.z), 0x9fe0b0);
+        if (f === G.player) fx.text(at, '+' + d, 0x9fe0b0);
+      }
+    }
     ctx.sfx('pickup', f.pos);
-    if (f === G.player) hud.hint('获得兵器：' + wInfo(w).name, 2);
-    if (G.mode === 'online' && G.net) G.net.send({ type: 'pick', i: it.i, w, by: f.id });
+    if (G.mode === 'online' && G.net) G.net.send({ type: 'pick', i: it.i, k: got.kind, w: got.weapon || null, by: f.id });
     return true;
   },
   onQiFull(f) {
@@ -279,7 +295,7 @@ function setWorld(mapId) {
   emit('worldChanged', G.world);
   G.pickups = new WeaponPickups(scene, G.world, (Math.random() * 1e9) | 0);
   G.pickups.autoRespawn = !(G.mode === 'online' && G.net && !G.net.isHost);
-  G.pickups.onRespawn = it => { if (G.mode === 'online' && G.net && G.net.isHost) G.net.send({ type: 'wspawn', i: it.i, w: it.weapon }); };
+  G.pickups.onRespawn = it => { if (G.mode === 'online' && G.net && G.net.isHost) G.net.send({ type: 'wspawn', i: it.i, k: it.kind, w: it.weapon }); };
   applyQuality();
   renderer.compile && renderer.compile(scene, camera);
   return G.world;
@@ -423,6 +439,8 @@ function beginMatchCommon() {
   input.clearBuffer();
   input.setPointerLockWanted(true);
   input.requestLock();
+  // 同一张图重开一局时 world 被复用，拾取物状态还停在上一局，这里复原
+  if (G.pickups) G.pickups.reset();
   if (G.pickups) G.pickups.autoRespawn = !(G.mode === 'online' && G.net && !G.net.isHost);
   if (G.player) rig.snapBehind(G.player.pos, G.player.ry);
   rig.curDist = rig.dist;
@@ -716,7 +734,7 @@ function hostStartMatch() {
   startOnlineMatch(msg);
 }
 const v3a = v => v ? [+v.x.toFixed(2), +v.y.toFixed(2), +v.z.toFixed(2)] : [0, 0, 0];
-function pickState() { return G.pickups ? G.pickups.items.map(it => ({ w: it.weapon, a: it.active ? 1 : 0 })) : []; }
+function pickState() { return G.pickups ? G.pickups.items.filter(it => !it.dynamic).map(it => ({ k: it.kind || 'weapon', w: it.weapon, a: it.active ? 1 : 0 })) : []; }
 
 // 中途加入：把当前战局发给新人
 function sendStartTo(id) {
@@ -878,10 +896,10 @@ function onNetMsg(msg, from) {
       endOnline(msg.winner, msg.rows);
       break;
     case 'pick':
-      if (G.pickups) G.pickups.setItem(msg.i, null, false);
+      if (G.pickups) G.pickups.setItem(msg.i, null, false, msg.k || 'weapon');
       break;
     case 'wspawn':
-      if (G.pickups && !net.isHost) G.pickups.setItem(msg.i, msg.w, true);
+      if (G.pickups && !net.isHost) G.pickups.setItem(msg.i, msg.w, true, msg.k || 'weapon');
       break;
   }
 }
@@ -1263,7 +1281,7 @@ function frame() {
       player: G.player, fighters: G.fighters, camera,
       timerText: timerText(), scoreText: scoreText(),
       showBoard: input.held('score') && !G.menuOpen, boardRows: input.held('score') ? boardRows() : null,
-      nearPickup: near ? wInfo(near.weapon).name : null,
+      nearPickup: near ? (near.kind === 'health' ? (near.toxic ? '青团（有毒）' : '回血包') : wInfo(near.weapon).name) : null,
     });
     lockHint.style.display = (!input.locked() && !G.menuOpen && !G.over && !input.pad.connected) ? '' : 'none';
   } else lockHint.style.display = 'none';

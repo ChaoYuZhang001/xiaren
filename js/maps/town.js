@@ -431,6 +431,9 @@ export function build(scene, renderer) {
   for (const [x, y, z] of [[0, 0, -2], [-10, 0, -9], [6, 0, -13], [-21, 0, 2], [20, 0, 3], [0, 1.8, 18], [-22, 3.5, -20.8], [15, 0, 24]])
     mb.weaponSpawns.push(new THREE.Vector3(x, y, z));
 
+  // 回血包：三红一青。江南镇屋顶多，一个放在望楼平台上
+  mb.health(0, 14); mb.health(-23, 23); mb.health(11, -20); mb.health(21, -13, true);
+
   // ---- 动画 ----
   mb.updaters.push((dt, t) => {
     placeLanterns(t);

@@ -1013,52 +1013,138 @@ export class WeaponPickups {
     this.ringMat = new THREE.MeshBasicMaterial({ color: 0xffcf7a, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
     this.beamGeo = new THREE.CylinderGeometry(0.28, 0.4, 2.6, 16, 1, true);
     this.ringGeo = new THREE.RingGeometry(0.42, 0.5, 32);
-    const pts = (world && world.weaponSpawns) || [];
-    pts.forEach((p, i) => {
+    // 血包用的光柱/光环：单独一套暖色，跟兵器的金色区分开，老远就能看出那是个吃的
+    this.hBeamMat = new THREE.MeshBasicMaterial({ color: 0xc9503c, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    this.hRingMat = new THREE.MeshBasicMaterial({ color: 0xd8604a, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.tRingMat = new THREE.MeshBasicMaterial({ color: 0x4fb3a6, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.tBeamMat = new THREE.MeshBasicMaterial({ color: 0x3f8f85, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    // 共享几何与材质：血包重生时复用，不逐个 new，也不会被 disposeTree 销毁
+    this.bunGeo = new THREE.SphereGeometry(0.2, 10, 8);
+    this.foldGeo = new THREE.ConeGeometry(0.05, 0.09, 4);
+    this.bunMat = new THREE.MeshStandardMaterial({ color: 0xd9573f, roughness: 0.85, metalness: 0.02, emissive: 0x40100c, emissiveIntensity: 0.25 });
+    this.toxicMat = new THREE.MeshStandardMaterial({ color: 0x5fa9a0, roughness: 0.85, metalness: 0.02, emissive: 0x183a38, emissiveIntensity: 0.25 });
+    this.keepMats = new Set([this.bunMat, this.toxicMat, this.glowMat, this.beamMat, this.ringMat, this.hBeamMat, this.hRingMat, this.tBeamMat, this.tRingMat]);
+
+    const weaponPts = (world && world.weaponSpawns) || [];
+    const healthPts = (world && world.healthSpawns) || [];
+    const pts = weaponPts.map(p => ({ pos: p, kind: 'weapon' }))
+      .concat(healthPts.map(p => ({ pos: p, kind: 'health', toxic: !!p.toxic })));
+    pts.forEach((entry, i) => {
+      const p = entry.pos;
+      const toxic = !!entry.toxic;
       const node = new THREE.Group(); node.position.copy(p); this.group.add(node);
-      const beam = new THREE.Mesh(this.beamGeo, this.beamMat); beam.position.y = 1.3; node.add(beam);
-      const ring = new THREE.Mesh(this.ringGeo, this.ringMat); ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03; node.add(ring);
-      const glow = new THREE.Sprite(this.glowMat); glow.scale.set(1.4, 1.4, 1); glow.position.y = 1.0; node.add(glow);
-      const it = { i, pos: p.clone(), node, beam, ring, glow, model: null, weapon: null, active: false, timer: 0 };
+      const beam = new THREE.Mesh(this.beamGeo, entry.kind === 'health' ? (toxic ? this.tBeamMat : this.hBeamMat) : this.beamMat);
+      beam.position.y = 1.3; node.add(beam);
+      const ring = new THREE.Mesh(this.ringGeo, entry.kind === 'health' ? (toxic ? this.tRingMat : this.hRingMat) : this.ringMat);
+      ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03; node.add(ring);
+      const glow = new THREE.Sprite(this.glowMat); glow.scale.set(1.4, 1.4, 1); glow.position.y = 1.0;
+      glow.material = this.glowMat; node.add(glow);
+      const it = {
+        i, kind: entry.kind, toxic, amount: entry.kind === 'health' ? (toxic ? 15 : 30) : 0,
+        pos: p.clone(), node, beam, ring, glow, model: null, weapon: null,
+        active: false, timer: 0, respawn: entry.kind === 'health' ? 30 : 15,
+      };
       this.items.push(it);
-      this.spawn(it);
+      if (it.kind === 'weapon') this.spawn(it);
+      else this.spawnHealth(it);
     });
   }
+
+  makeBun(it) {
+    const g = new THREE.Group();
+    const mat = it.toxic ? this.toxicMat : this.bunMat;
+    const bun = new THREE.Mesh(this.bunGeo, mat); bun.scale.y = 0.75; bun.position.y = 0.28; g.add(bun);
+    for (let k = 0; k < 5; k++) {
+      const fold = new THREE.Mesh(this.foldGeo, mat);
+      const a = k * Math.PI * 2 / 5;
+      fold.position.set(Math.cos(a) * 0.08, 0.43, Math.sin(a) * 0.08);
+      g.add(fold);
+    }
+    return g;
+  }
+
+  spawnHealth(it) {
+    if (it.model) { it.node.remove(it.model); disposeTree(it.model, this.keepMats); }
+    it.model = this.makeBun(it);
+    it.node.add(it.model);
+    it.active = true; it.node.visible = true;
+    it.weapon = null;
+  }
+
   pickWeapon() {
     const ids = M.WEAPON_IDS || ['sword', 'blade', 'spear', 'daggers', 'hammer', 'fists'];
     return ids[Math.floor(this.rand() * ids.length) % ids.length];
   }
   spawn(it, w) {
     it.weapon = w || this.pickWeapon();
-    if (it.model) { it.node.remove(it.model); disposeTree(it.model); }
+    if (it.model) { it.node.remove(it.model); disposeTree(it.model, this.keepMats); }
     const info = weaponInfo(it.weapon);
-    it.model = buildWeaponModel(it.weapon, info.color || 0xd8e0ea);
-    const holder = new THREE.Group(); holder.add(it.model);
-    it.model.rotation.z = Math.PI * 0.42;
-    it.model.position.set(-0.3, 0, 0);
-    if (it.weapon === 'spear') { it.model.scale.setScalar(0.7); it.model.position.x = -0.5; }
+    const model = buildWeaponModel(it.weapon, info.color || 0xd8e0ea);
+    const holder = new THREE.Group(); holder.add(model);
+    model.rotation.z = Math.PI * 0.42;
+    model.position.set(-0.3, 0, 0);
+    if (it.weapon === 'spear') { model.scale.setScalar(0.7); model.position.x = -0.5; }
     it.holder = holder;
     it.model = holder;
     holder.position.y = 1.0;
     it.node.add(holder);
     it.active = true; it.node.visible = true;
   }
+
+  // 运行时往场上放一个拾取物（A1 打碎坛子等），返回 item 供调用方设初速做抛物线。
+  // 动态项不进 pickState()，纯本地表现——两端各自的道具数量不同，索引会错位。
+  spawnAt(kind, pos, opts = {}) {
+    const toxic = !!opts.toxic;
+    const it = {
+      i: this.items.length, kind, toxic,
+      amount: opts.amount != null ? opts.amount : (kind === 'health' ? (toxic ? 15 : 30) : 0),
+      pos: pos.clone(), node: new THREE.Group(),
+      beam: null, ring: null, glow: null, model: null, weapon: null,
+      active: false, timer: 0, respawn: 0, dynamic: true, oneShot: true,
+      vx: 0, vy: 0, vz: 0, grounded: true,
+    };
+    it.node.position.copy(pos);
+    this.group.add(it.node);
+    this.items.push(it);
+    if (kind === 'health') this.spawnHealth(it); else this.spawn(it, opts.weapon);
+    return it;
+  }
+
+  // 重开一局：同一张图 world 会被复用，被吃掉的血包/兵器要复原
+  reset() {
+    for (const it of this.items) {
+      if (it.oneShot) continue;          // A1 的临时掉落物留在原地自然消亡
+      if (it.active) continue;
+      if (it.kind === 'health') this.spawnHealth(it); else this.spawn(it);
+    }
+  }
+
   update(dt, time) {
     for (const it of this.items) {
       if (!it.active) {
         it.timer -= dt;
         if (it.timer <= 0) {
-          if (this.autoRespawn) { this.spawn(it); this.onRespawn && this.onRespawn(it); }
-          else it.timer = 1e9; // 等待主机广播
+          if (it.oneShot) { it.timer = 1e9; continue; }
+          if (this.autoRespawn) {
+            if (it.kind === 'health') this.spawnHealth(it); else this.spawn(it);
+            this.onRespawn && this.onRespawn(it);
+          } else it.timer = 1e9; // 等待主机广播
         }
         continue;
       }
-      it.model.rotation.y = time * 1.6 + it.i;
-      it.model.position.y = 1.0 + Math.sin(time * 2 + it.i) * 0.08;
-      const p = 0.75 + Math.sin(time * 3 + it.i) * 0.25;
-      it.glow.material.opacity = 0.8;
-      it.glow.scale.setScalar(1.2 + p * 0.4);
-      it.ring.scale.setScalar(1 + (time * 0.6 + it.i * 0.3) % 1 * 0.35);
+      if (!it.model) continue;
+      if (it.kind === 'health') {
+        it.model.rotation.y = time * 0.8 + it.i;
+        it.model.position.y = Math.sin(time * 2 + it.i) * 0.06;
+      } else {
+        it.model.rotation.y = time * 1.6 + it.i;
+        it.model.position.y = 1.0 + Math.sin(time * 2 + it.i) * 0.08;
+      }
+      if (it.glow) {
+        const p = 0.75 + Math.sin(time * 3 + it.i) * 0.25;
+        it.glow.scale.setScalar(1.2 + p * 0.4);
+      }
+      if (it.ring) it.ring.scale.setScalar(1 + (time * 0.6 + it.i * 0.3) % 1 * 0.35);
     }
   }
   nearest(pos, r = 1.5) {
@@ -1073,20 +1159,34 @@ export class WeaponPickups {
   take(i) {
     const it = this.items[i];
     if (!it || !it.active) return null;
-    it.active = false; it.node.visible = false; it.timer = 15;
-    return it.weapon;
+    it.active = false; it.node.visible = false;
+    it.timer = it.oneShot ? 1e9 : (it.respawn || 15);
+    return it;
   }
-  setItem(i, weapon, active) {
+  setItem(i, weapon, active, kind) {
     const it = this.items[i]; if (!it) return;
-    if (active) this.spawn(it, weapon); else { it.active = false; it.node.visible = false; it.timer = 15; }
+    void kind; // kind 已在 item 上；保留参数只为与联机消息对齐
+    if (active) {
+      if (it.kind === 'health') this.spawnHealth(it);
+      else this.spawn(it, weapon || undefined);
+    } else {
+      it.active = false; it.node.visible = false;
+      it.timer = it.respawn || 15;
+    }
   }
   dispose() {
     this.scene.remove(this.group);
-    disposeTree(this.group);
+    disposeTree(this.group, this.keepMats);
     this.glowMat.map && this.glowMat.map.dispose();
-    this.glowMat.dispose(); this.beamMat.dispose(); this.ringMat.dispose(); this.beamGeo.dispose(); this.ringGeo.dispose();
+    for (const m of this.keepMats) m.dispose && m.dispose();
+    this.bunGeo.dispose(); this.foldGeo.dispose();
+    this.beamGeo.dispose(); this.ringGeo.dispose();
   }
 }
-function disposeTree(o) {
-  o.traverse(c => { if (c.isMesh) { c.geometry && c.geometry.dispose(); c.material && c.material.dispose && c.material.dispose(); } });
+function disposeTree(o, keep) {
+  o.traverse(c => {
+    if (!c.isMesh) return;
+    c.geometry && c.geometry.dispose();
+    if (c.material && c.material.dispose && !(keep && keep.has(c.material))) c.material.dispose();
+  });
 }

@@ -477,6 +477,9 @@ export function build(scene, renderer) {
   const sp = [[-12, 0, -4], [12, 0, -4], [-14, 0, 10], [14, 0, 10], [0, 0, 6], [-5, 0, 18], [6, 0, 18],
     [-8, TH, -17.5], [8, TH, -17.5], [-20, 0, 0], [20, 0, 0]];
   for (const p of sp) mb.spawnPoints.push(V(...p));
+
+  // 回血包：三红一青。青团（毒）放在大殿高台最深处，得冒险上去拿
+  mb.health(0, -22); mb.health(-19, 22); mb.health(18, 23); mb.health(-21, -18, true);
   const ws = [[-5, 0, 0], [5, 0, 0], [0, 0, 12], [-18, 0, 6], [18, 0, 6], [0, TH, -17.5], [-13, TH, -19], [13, TH, -19]];
   for (const p of ws) mb.weaponSpawns.push(V(...p));
 
