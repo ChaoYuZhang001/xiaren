@@ -53,13 +53,13 @@ const ERROR_TEXT = {
   'invalid-id': '房间码无效',
   'invalid-key': '联机服务配置错误',
   'network': '无法连接联机服务器，请检查网络',
-  'peer-unavailable': '找不到房间，请检查房间码是否正确',
+  'peer-unavailable': '联系不上房主：房间码可能有误，或对方的网络不让穿透（可在「联机网络设置」配置 TURN 中继）',
   'ssl-unavailable': '联机服务器 SSL 不可用',
   'server-error': '联机服务器出错，请稍后再试',
   'socket-error': '联机服务器连接出错，请检查网络',
   'socket-closed': '与联机服务器的连接意外关闭',
   'unavailable-id': '房间码已被占用',
-  'webrtc': 'WebRTC 连接失败，可能被防火墙或网络限制阻挡',
+  'webrtc': 'WebRTC 连接失败，可能被防火墙或网络限制阻挡，可在「联机网络设置」配置 TURN 中继',
 };
 
 function makeError(code, message) {
@@ -371,7 +371,7 @@ export function createNet() {
       };
 
       const timer = setTimeout(() => {
-        fail(makeError('timeout', '找不到房间（连接超时），请确认房间码或稍后重试'));
+        fail(makeError('timeout', '找不到房间（连接超时）：请确认房间码，跨网对战时可能被防火墙挡住，可在「联机网络设置」配置 TURN 中继'));
       }, JOIN_TIMEOUT);
 
       const started = performance.now();
