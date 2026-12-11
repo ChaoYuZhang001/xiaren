@@ -366,11 +366,13 @@ export function createNet() {
         stopHello();
         if (hostConn) { try { hostConn.close(); } catch (e) { /* ignore */ } }
         hostConn = null;
-        destroyPeer();
+        if (peer === p) destroyPeer();
         reject(err);
       };
 
       const timer = setTimeout(() => {
+        // close() 之后 peer 已被清空：这次加入早已作废，报错只会误关用户新开的房间
+        if (peer !== p) return;
         fail(makeError('timeout', '找不到房间（连接超时）：请确认房间码，跨网对战时可能被防火墙挡住，可在「联机网络设置」配置 TURN 中继'));
       }, JOIN_TIMEOUT);
 
@@ -385,7 +387,7 @@ export function createNet() {
 
       // 房主不在线、或数据通道在握手前断开：换一条连接再试，时限到了才算失败
       const retry = (why) => {
-        if (settled || peer !== p) return;
+        if (settled || peer !== p || retryTimer) return;
         stopHello();
         const old = conn;
         conn = null;
@@ -401,6 +403,7 @@ export function createNet() {
 
       const dial = () => {
         if (settled || peer !== p) return;
+        retryTimer = 0;
         tries++;
         let next;
         try {
