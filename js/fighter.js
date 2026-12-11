@@ -8,6 +8,14 @@ const BODY_R = 0.4, PUSH_R = 0.45, HIT_R = 0.45;
 const DODGE_DUR = 0.5, DODGE_SPEED = 9.5, IFRAME0 = 0.05, IFRAME1 = 0.35;
 const PARRY_WIN = 0.15;
 const BUF_T = 0.22;
+// 轻功（A3）：土狼时间、二段跳、贴墙滑落、蹬墙反弹
+const COYOTE_T = 0.12;          // 走出边缘后还能起跳的宽限
+const AIR_JUMP_V = JUMP_V * 0.88;
+const WALL_SLIDE_SPEED = 2.4;  // 贴墙时的下落速度上限
+const WALL_JUMP_OUT = 6.5;     // 蹬墙的水平弹开速度
+const WALL_JUMP_UP = JUMP_V * 1.05;
+const WALL_STICK = 0.16;       // 贴墙窗口：每帧贴到墙就续期，离开墙 0.16s 后失效
+const TOUCH = BODY_R + 0.1;    // 贴墙容差：身体表面离墙这么近就算贴着
 
 export const ROBES = [
   { name: '青衫', primary: 0x2f5d62, secondary: 0xd9cfb4 },
@@ -82,10 +90,15 @@ let _uid = 0;
 
 // 把身体（半径 BODY_R 的竖直圆柱，脚底以上 0.25–1.7 米）推出碰撞盒，并限制在地图边界内。
 // fromX/fromZ 是这次移动前的位置：中心已经进了盒子时，从进来的那一面推出去，不会被推到墙对面。
-// vel 不为空时去掉朝墙的速度分量。返回是否被推动过。
+// vel 不为空时去掉朝墙的速度分量。
+// 返回 { hit, push, nx, nz }：hit 是被推动过，push 是水平推出量，nx/nz 是墙面法线
+// （指向"离开墙"的方向）。没穿进去但已经贴到墙的，也会给法线但 push 为 0——蹬墙判定要靠它：
+// 人贴着墙不动时不可能每帧都穿进墙里，只认穿透量的话贴墙一瞬间就被判成离墙了。
+// 所有 return 路径都给对象，调用方忽略返回值也不报错。
 function resolveWorld(p, vel, world, fromX, fromZ) {
   const cols = world.colliders || [];
   const ox = p.x, oz = p.z, y0 = p.y + 0.25, y1 = p.y + 1.7;
+  let nx0 = 0, nz0 = 0, push = 0;
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < cols.length; i++) {
       const b = cols[i];
@@ -98,6 +111,7 @@ function resolveWorld(p, vel, world, fromX, fromZ) {
         const d = Math.sqrt(d2);
         nx = dx / d; nz = dz / d;
         p.x += nx * (BODY_R - d); p.z += nz * (BODY_R - d);
+        push = Math.max(push, BODY_R - d); nx0 = nx; nz0 = nz;
       } else {
         // 中心在盒子里：沿移动线段找进来的那一面；找不到（本来就在里面）再沿最短轴推出
         let side = -1;
@@ -117,13 +131,42 @@ function resolveWorld(p, vel, world, fromX, fromZ) {
         else if (side === 1) { p.x = b.max.x + BODY_R; nx = 1; }
         else if (side === 2) { p.z = b.min.z - BODY_R; nz = -1; }
         else { p.z = b.max.z + BODY_R; nz = 1; }
+        // 中心在盒子里属于"已经进去了"，不是撞墙，这里只记法线不记推出量——
+        // 否则卡在墙里的角色会一直被当成贴墙，能无限蹬墙往上爬。
+        nx0 = nx; nz0 = nz;
       }
       if (vel) { const vn = vel.x * nx + vel.z * nz; if (vn < 0) { vel.x -= vn * nx; vel.z -= vn * nz; } }
     }
   }
   const bd = world.bounds;
   if (bd) { p.x = clamp(p.x, bd.minX + 0.3, bd.maxX - 0.3); p.z = clamp(p.z, bd.minZ + 0.3, bd.maxZ - 0.3); }
-  return Math.abs(p.x - ox) + Math.abs(p.z - oz) > 1e-6;
+  const dxT = p.x - ox, dzT = p.z - oz;
+  return {
+    hit: Math.abs(dxT) + Math.abs(dzT) > 1e-6,
+    push,
+    nx: nx0, nz: nz0,
+  };
+}
+
+// 贴墙探测（A3）：身体侧面是否紧贴竖直墙面，返回墙法线或 null。
+// 为什么不复用 resolveWorld 的返回值：人贴着墙站着时根本不会每帧穿进墙里，resolveWorld 的 push
+// 一直是 0，只认穿透量会在贴上去的下一帧就"脱离墙面"。这里单算距离，TOUCH 之内就算贴着。
+// 只认竖直面（盒子侧面），不认盒子顶面——站到箱子顶上不该能蹬墙。
+function probeWall(p, world) {
+  const cols = world.colliders || [];
+  const y0 = p.y + 0.35, y1 = p.y + 1.5;   // 躯干高度，脚和头顶都不算
+  let bestD = TOUCH, nx = 0, nz = 0;
+  for (let i = 0; i < cols.length; i++) {
+    const b = cols[i];
+    if (b.max.y <= y0 || b.min.y >= y1) continue;   // 墙必须覆盖躯干高度
+    if (p.y + 0.1 >= b.max.y) continue;             // 站在/高于这个盒子的顶面：不是墙
+    const cx = clamp(p.x, b.min.x, b.max.x), cz = clamp(p.z, b.min.z, b.max.z);
+    const dx = p.x - cx, dz = p.z - cz, d = Math.hypot(dx, dz);
+    if (d <= 1e-6 || d >= bestD) continue;
+    bestD = d; nx = dx / d; nz = dz / d;
+  }
+  if (!nx && !nz) return null;
+  return { nx, nz, dist: bestD };
 }
 
 export class Fighter {
@@ -156,6 +199,8 @@ export class Fighter {
     this.hitStop = 0; this.stunDur = 0; this.heavyStun = false;
     this.spawnProt = 0; this.blockPressAge = 9; this.sinceDodge = 9; this.blockHitT = 0;
     this.airAtkUsed = false; this.flash = 0; this.opacity = 1; this.deadT = 0;
+    // 轻功（A3）：空中跳次数、贴墙窗口、墙法线、土狼时间
+    this.airJumps = 1; this.wallSlide = 0; this.wallNX = 0; this.wallNZ = 0; this.coyote = 0;
     this.kills = 0; this.deaths = 0; this.dmgDealt = 0; this.combo = 0; this.comboT = 0; this.maxCombo = 0;
     // 连段受击计数（受击方自己的，和上面的 combo 不是一回事）：
     // 1.5 秒没再挨打就归零，用来做连击伤害递减
@@ -283,6 +328,50 @@ export class Fighter {
     this.ctx.fx && this.ctx.fx.dust(this.pos.clone().setY(this.pos.y + 0.05), 0.6);
   }
 
+  // ---------- 轻功 ----------
+  // 地面起跳。土狼时间在这里处理：状态机进 idle/move/land 分支前已经用 !grounded 拦了一道，
+  // 真正"走出边缘 0.12 秒内还能跳"的窗口由 physics 里的 coyote 计时 + 这里的判断共同给出。
+  doJump() {
+    this.vy = JUMP_V;
+    this.grounded = false; this.coyote = 0;
+    this.setState('jump');
+    this.sfx('jump', { vol: 0.6 });
+  }
+
+  // 空中二段跳：脚下一个小气环，音高抬一点，和地面跳区分开
+  airTry(world) {
+    this.airJumps--;
+    this.vy = AIR_JUMP_V;
+    this.grounded = false;
+    this.setState('jump');
+    const fx = this.ctx.fx;
+    if (fx) {
+      if (fx.ring) fx.ring(this.pos.clone().setY(this.pos.y + 0.1), 0.9, 0xbfe0ff);
+      else if (fx.dust) fx.dust(this.pos.clone().setY(this.pos.y + 0.05), 0.6);
+    }
+    this.sfx('jump', { vol: 0.55, pitch: 1.25 });
+  }
+
+  // 蹬墙：沿墙法线弹开，垂直速度略高于普通跳，并把空中跳重置回 1 次
+  wallTry(world) {
+    const nx = this.wallNX, nz = this.wallNZ;
+    if (!nx && !nz) return false;
+    this.vy = WALL_JUMP_UP;
+    this.grounded = false;
+    this.vel.x = nx * WALL_JUMP_OUT;
+    this.vel.z = nz * WALL_JUMP_OUT;
+    // 面朝弹开方向：动画才不会反着跑
+    this.ry = Math.atan2(nx, nz);
+    this.airJumps = 1;      // 关键：蹬墙重置二段跳，墙与墙之间能一直往上
+    this.airAtkUsed = false;
+    this.wallSlide = 0;
+    this.setState('jump');
+    const fx = this.ctx.fx;
+    if (fx && fx.ring) fx.ring(this.pos.clone().setY(this.pos.y + 0.9), 0.8, 0xd8e8ff);
+    this.sfx('jump', { vol: 0.7, pitch: 1.1 });
+    return true;
+  }
+
   tryStartAttack() {
     const recentDodge = this.sinceDodge < 0.25 || (this.state === 'dodge' && this.st > 0.12);
     if (this.peek('special') && this.qi >= 100 && getMove(this.weapon, 'special')) { this.take('special'); return this.startMove('special'); }
@@ -296,6 +385,7 @@ export class Fighter {
     if (!this.local) { this.updateRemote(dt); return; }
     for (const k in this.buf) { this.buf[k] -= dt; if (this.buf[k] <= 0) delete this.buf[k]; }
     this.blockPressAge += dt; this.sinceDodge += dt;
+    if (this.wallSlide > 0) this.wallSlide -= dt;
     if (this.spawnProt > 0) this.spawnProt -= dt;
     if (this.comboT > 0) { this.comboT -= dt; if (this.comboT <= 0) this.combo = 0; }
     if (this.hitChainT > 0) { this.hitChainT -= dt; if (this.hitChainT <= 0) this.hitChain = 0; }
@@ -313,9 +403,10 @@ export class Fighter {
     switch (this.state) {
       case 'idle': case 'move': case 'land': {
         if (this.state === 'land' && this.st > 0.14) this.setState('idle');
-        if (!this.grounded) { this.setState('fall'); break; }
+        // 土狼时间：脚下已经悬空，但脱离地面前 0.12 秒内按跳仍然算起跳（走过去掉下平台时的手感）
+        if (!this.grounded && !(this.coyote > 0 && this.peek('jump'))) { this.setState('fall'); break; }
         if (this.take('dodge')) { this.startDodge(); break; }
-        if (this.take('jump')) { this.vy = JUMP_V; this.grounded = false; this.setState('jump'); this.sfx('jump', { vol: 0.6 }); break; }
+        if (this.take('jump')) { this.doJump(); break; }
         if (this.tryStartAttack()) break;
         if (this.intent.block) { this.setState('block'); break; }
         if (this.take('pickup') && this.ctx.tryPickup && this.ctx.tryPickup(this)) { this.setState('pickup'); break; }
@@ -333,6 +424,11 @@ export class Fighter {
           if (!this.airAtkUsed && getMove(this.weapon, 'airAtk')) { this.take('light'); this.take('heavy'); this.startMove('airAtk'); break; }
         }
         if (this.peek('special') && this.qi >= 100) { this.take('special'); if (this.startMove('special')) break; }
+        // 轻功：先判蹬墙（优先级最高——贴着墙按跳，玩家要的是弹开，不是原地再二段）
+        if (this.take('jump')) {
+          if (this.wallSlide > 0 && this.wallTry(world)) break;
+          if (this.airJumps > 0) { this.airTry(world); break; }
+        }
         this.locomote(dt, RUN, 3.5);
         break;
       }
@@ -511,20 +607,36 @@ export class Fighter {
       p.x += this.vel.x * dt / n; p.z += this.vel.z * dt / n;
       resolveWorld(p, this.vel, world, fx, fz);
     }
+    // 贴墙探测：只在空中做。落地/平地不做，避免站在箱子边上被当成贴墙
+    if (!this.grounded) {
+      const w = probeWall(p, world);
+      if (w) {
+        this.wallNX = w.nx; this.wallNZ = w.nz;
+        this.wallSlide = WALL_STICK;
+      }
+    }
     // 竖直
     const g = world.groundAt ? world.groundAt(p.x, p.z, p.y) : 0;
     if (this.grounded) {
+      // 站在地面上：土狼计时常满；一旦脚下悬空（走出边缘）就开始倒数
+      this.coyote = COYOTE_T;
       if (g < p.y - 0.4) { this.grounded = false; this.vy = 0; }
       else p.y = g;
+    } else if (this.coyote > 0) {
+      this.coyote -= dt; if (this.coyote < 0) this.coyote = 0;
     }
     if (!this.grounded) {
       const grav = this.state === 'launched' ? GRAVITY * 0.85 : GRAVITY;
       this.vy -= grav * dt;
+      // 贴墙下滑：下落速度被限制住，产生"抓墙"的手感。只在真的在下落时生效
+      if (this.wallSlide > 0 && this.vy < -WALL_SLIDE_SPEED) this.vy = -WALL_SLIDE_SPEED;
       if (this.vy < -30) this.vy = -30;
       p.y += this.vy * dt;
       const g2 = world.groundAt ? world.groundAt(p.x, p.z, p.y) : 0;
       if (p.y <= g2 && this.vy <= 0) {
         p.y = g2; const impact = -this.vy; this.vy = 0; this.grounded = true; this.airAtkUsed = false;
+        // 落地恢复：二段跳次数、贴墙窗口、土狼计时全部重置
+        this.airJumps = 1; this.wallSlide = 0; this.coyote = COYOTE_T;
         if (this.state === 'jump' || this.state === 'fall') {
           this.setState('land'); this.sfx('land', { vol: Math.min(1, impact / 10) });
           if (impact > 6 && this.ctx.fx) this.ctx.fx.dust(p.clone(), 0.5);
@@ -715,6 +827,7 @@ export class Fighter {
     this.char.setOpacity && this.char.setOpacity(1);
     this.buf = {}; this.fromPose = null; this.animKey = '';
     this.snaps.length = 0;
+    this.airJumps = 1; this.wallSlide = 0; this.coyote = COYOTE_T; // 复活重置轻功状态
     this._sx = this.pos.x; this._sz = this.pos.z; // 复活是瞬移：从新位置算起，不沿用上一条命的位置
   }
 
@@ -951,7 +1064,7 @@ export function separateFighters(list) {
     if (!moved) break;
     for (const f of list) {
       if (!f.alive || !f.local || f.anchored || !f._world || (f.pos.x === f._bx && f.pos.z === f._bz)) continue;
-      if (resolveWorld(f.pos, null, f._world, f._bx, f._bz)) pinned.add(f);
+      if (resolveWorld(f.pos, null, f._world, f._bx, f._bz).hit) pinned.add(f);
     }
   }
   for (const f of list) { f._sx = f.pos.x; f._sz = f.pos.z; }
